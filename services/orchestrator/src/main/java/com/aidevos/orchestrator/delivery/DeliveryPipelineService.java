@@ -240,7 +240,10 @@ public class DeliveryPipelineService {
 					if (hasSuccessfulPush(pipeline.getTaskId(), pipeline.getCommitId())) {
 						return DeliveryStage.CREATING_PR;
 					}
-					return DeliveryStage.FAILED;
+					// SELF-HOSTING-GATE-BLOCKER-05：CONSUMED 但从未成功 push（中断/超时残留）
+					// → 回到 PUSHING authority（其内置 CONSUMED → request new approval → WAITING；
+					// APPROVED → push），不复制恢复逻辑，不重复 commit，不绕过新 approval。
+					return DeliveryStage.PUSHING;
 				}
 				case REJECTED -> {
 					return DeliveryStage.FAILED;

@@ -1,5 +1,6 @@
 package com.aidevos.orchestrator.workspace.git;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -19,6 +20,8 @@ public class ProcessGitCommandExecutor implements GitCommandExecutor {
 
 	private static final Pattern DIFF_STAT_SUMMARY = Pattern.compile(
 		"(\\d+) files? changed(?:, (\\d+) insertions?\\(\\+\\))?(?:, (\\d+) deletions?\\(-\\))?");
+
+	private static final Duration REMOTE_COMMAND_TIMEOUT = Duration.ofSeconds(60);
 
 	private final CommandExecutor commandExecutor;
 
@@ -112,6 +115,21 @@ public class ProcessGitCommandExecutor implements GitCommandExecutor {
 		CommandOptions options = new CommandOptions();
 		options.setCommand(command);
 		options.setWorkingDirectory(path);
+		// SELF-HOSTING-GATE-BLOCKER-05：remote 命令必须有界（push 卡住 = Delivery 永久
+		// PUSHING）；本地命令保持原语义。
+		if (isRemoteCommand(command)) {
+			options.setTimeout(REMOTE_COMMAND_TIMEOUT);
+		}
 		return commandExecutor.execute(options);
+	}
+
+	private static boolean isRemoteCommand(List<String> command) {
+		if (command == null || command.size() < 2 || !"git".equals(command.get(0))) {
+			return false;
+		}
+		return switch (command.get(1)) {
+			case "push", "fetch", "ls-remote" -> true;
+			default -> false;
+		};
 	}
 }
