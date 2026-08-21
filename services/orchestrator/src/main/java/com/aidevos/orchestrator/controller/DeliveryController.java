@@ -30,6 +30,15 @@ public class DeliveryController {
 		return ResponseEntity.ok(service.advance(taskId));
 	}
 
+	/**
+	 * SELF-HOSTING-GATE-BLOCKER-04：显式人工恢复入口。仅 FAILED pipeline 可 resume；
+	 * 复用 resumeFromFailure + advance，不重跑 Coding、不重复已产生实体。
+	 */
+	@PostMapping("/tasks/{taskId}/delivery/resume")
+	public ResponseEntity<DeliveryPipeline> resume(@PathVariable String taskId) {
+		return ResponseEntity.ok(service.resumeFromFailure(taskId));
+	}
+
 	@GetMapping("/tasks/{taskId}/delivery")
 	public ResponseEntity<DeliveryPipeline> get(@PathVariable String taskId) {
 		DeliveryPipeline pipeline = service.get(taskId);

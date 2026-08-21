@@ -42,3 +42,8 @@ export function getDeliveryPipeline(taskId: string): Promise<DeliveryPipeline> {
 export function advanceDelivery(taskId: string): Promise<DeliveryPipeline> {
   return apiClient.post(`/api/tasks/${encodeURIComponent(taskId)}/delivery/advance`)
 }
+
+/** SELF-HOSTING-GATE-BLOCKER-04：显式恢复 FAILED pipeline（resumeFromFailure + advance）。 */
+export function resumeDelivery(taskId: string): Promise<DeliveryPipeline> {
+  return apiClient.post(`/api/tasks/${encodeURIComponent(taskId)}/delivery/resume`)
+}

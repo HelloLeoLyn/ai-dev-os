@@ -107,6 +107,29 @@ public class DeliveryPipelineService {
 	 * Creates the aggregate on first call. Returns the persisted pipeline
 	 * after the run; callers may re-invoke after a human decision or a fix.
 	 */
+	/**
+	 * SELF-HOSTING-GATE-BLOCKER-04：显式人工恢复入口——仅 FAILED pipeline 可 resume。
+	 * 复用现有 resumeFromFailure()（状态机决定恢复到哪个 stage）+ advance()（reconcile/reuse
+	 * 已产生实体，不重复 commit/push/PR/CI）。COMPLETE / RUNNING / WAITING_APPROVAL
+	 * 不允许误 resume；无 pipeline 时也不创建（fail-closed）。
+	 */
+	public synchronized DeliveryPipeline resumeFromFailure(String taskId) {
+		if (taskId == null || taskId.isBlank()) {
+			throw new IllegalArgumentException("taskId is required");
+		}
+		DeliveryPipeline pipeline = repository.get(taskId);
+		if (pipeline == null) {
+			throw new IllegalStateException("No delivery pipeline to resume for task: " + taskId);
+		}
+		if (pipeline.getStatus() != DeliveryStatus.FAILED) {
+			throw new IllegalStateException("Only a FAILED delivery pipeline can be resumed "
+				+ "(current: " + pipeline.getStatus() + ")");
+		}
+		pipeline.resumeFromFailure();
+		repository.save(pipeline);
+		return advance(taskId);
+	}
+
 	public synchronized DeliveryPipeline advance(String taskId) {
 		if (taskId == null || taskId.isBlank()) {
 			throw new IllegalArgumentException("taskId is required");

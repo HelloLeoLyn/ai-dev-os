@@ -121,8 +121,13 @@ public class ValidationService {
 		if (change.getStatus() != ChangeStatus.APPROVED)
 			throw new IllegalStateException("Change must be APPROVED before validation");
 		ExecutionWorkspace workspace = executionWorkspaces.findWorkspace(change.getTaskId());
+		// SELF-HOSTING-GATE-BLOCKER-03-FIX：PROMOTED 是 promote 完成后的合法
+		// “completed execution workspace”终态（worktree/review/fingerprint 均保留，
+		// ExecutionWorkspaceService.ensureReady 已承认其可复用）——Validation 接受
+		// COMPLETED 与 PROMOTED；READY/CREATING/FAILED/REJECTED/PROMOTION_FAILED 仍拒绝。
 		if (workspace == null || !workspace.getId().equals(change.getWorkspaceId())
-				|| workspace.getStatus() != ExecutionWorkspaceStatus.COMPLETED)
+				|| (workspace.getStatus() != ExecutionWorkspaceStatus.COMPLETED
+					&& workspace.getStatus() != ExecutionWorkspaceStatus.PROMOTED))
 			throw new IllegalStateException("Approved change is not bound to a completed execution workspace");
 		Path path = Path.of(workspace.getExecutionWorkspace()).toAbsolutePath().normalize();
 		if (!Files.isDirectory(path)) throw new IllegalStateException("Execution workspace is unavailable");

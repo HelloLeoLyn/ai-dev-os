@@ -25,7 +25,7 @@ import { getExecutionState, intervene } from '../api/planRuns'
 import type { ExecutionState, InterventionAction } from '../api/planRuns'
 import { ApiError } from '../api/client'
 import { deliveryStages, primaryAction, workflowSummary, recommendedActionLabel, interventionAction, requiresConfirmation, type ExecutionViewInput } from '../services/executionDelivery'
-import { getDeliveryPipeline, advanceDelivery, type DeliveryPipeline } from '../api/delivery'
+import { getDeliveryPipeline, advanceDelivery, resumeDelivery, type DeliveryPipeline } from '../api/delivery'
 import { cancelTask } from '../api/tasks'
 import { getDiagnosis, type FailureDiagnosis } from '../api/diagnosis'
 import { getTaskChanges, reviewChange, approveChange, rejectChange, retryChangeProjection as retryChangeProjectionApi } from '../api/changes'
@@ -348,7 +348,12 @@ async function kickDelivery(): Promise<void> {
   const change = changes.value[0]
   if (!change || !['APPROVED', 'COMMITTED'].includes(change.status)) return
   try {
-    deliveryPipeline.value = await advanceDelivery(taskId)
+    // SELF-HOSTING-GATE-BLOCKER-04：FAILED pipeline → 显式 resume（resumeFromFailure + advance）；
+    // 非 FAILED → 仍走 advance（幂等推进）。不增加第二个按钮。
+    const failed = deliveryPipeline.value?.status === 'FAILED'
+    deliveryPipeline.value = failed
+      ? await resumeDelivery(taskId)
+      : await advanceDelivery(taskId)
     await loadExecutionState()
     await taskTimeline.load(taskId)
   }
