@@ -9,6 +9,32 @@
 - Network access for the first Maven and npm dependency installation
 - Optional OpenClaw gateway listening on `127.0.0.1:18789`
 
+### Provider credentials (secrets)
+
+Provider keys (e.g. `DEEPSEEK_API_KEY`) live **outside the git repository** at
+`~/.config/ai-dev-os/secrets.env` and are loaded automatically by
+`scripts/start-backend.sh` / `scripts/start-backend-postgres.sh` via
+`scripts/env-secrets.sh` (PROVIDER-ENV-BOOTSTRAP-V1).
+
+```bash
+cp services/orchestrator/scripts/secrets.env.example ~/.config/ai-dev-os/secrets.env
+chmod 600 ~/.config/ai-dev-os/secrets.env
+# then edit and fill in real values
+```
+
+Rules:
+
+- Never commit real keys; the repository only contains the loader
+  (`scripts/env-secrets.sh`), the template (`scripts/secrets.env.example`) and
+  this documentation.
+- If `DEEPSEEK_API_KEY` is missing, the startup scripts fail fast with a clear
+  message (variable name and file path only, never the value).
+- Set `AI_DEV_OS_ALLOW_MISSING_PROVIDER_KEY=1` to start anyway (execution will
+  fail per attempt with a clear message instead of an opaque Codex 400).
+- For docker compose, `source ~/.config/ai-dev-os/secrets.env` before
+  `docker compose up`; the compose file passes `DEEPSEEK_API_KEY` through
+  without storing it.
+
 Development ports are fixed:
 
 | Service | Address |

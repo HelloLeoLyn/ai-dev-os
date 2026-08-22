@@ -175,9 +175,15 @@ public class CodexExecutor implements AgentExecutor {
 			return;
 		}
 		String credentialValue = environmentValue(resolved.credentialRef());
-		if (credentialValue != null && !credentialValue.isBlank()) {
-			options.getEnvironment().put(resolved.credentialRef(), credentialValue);
+		if (credentialValue == null || credentialValue.isBlank()) {
+			// PROVIDER-ENV-BOOTSTRAP-V1：凭据缺失必须立即明确失败——
+			// 静默跳过会让 codex 回退到错误认证并产生模糊的 400，而不是可诊断的错误。
+			throw new IllegalStateException(
+				"Credential environment variable " + resolved.credentialRef()
+					+ " is not set (required by provider " + resolved.providerId()
+					+ "). Load it from the out-of-repo secrets file and restart the orchestrator.");
 		}
+		options.getEnvironment().put(resolved.credentialRef(), credentialValue);
 	}
 
 	private void applyModelEvidence(ExecutionResult result, ResolvedModel resolved) {

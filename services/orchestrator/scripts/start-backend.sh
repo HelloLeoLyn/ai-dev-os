@@ -5,6 +5,18 @@ set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_dir="$(cd "${script_dir}/.." && pwd)"
 
+# PROVIDER-ENV-BOOTSTRAP-V1：统一加载仓库外 secrets（~/.config/ai-dev-os/secrets.env）。
+# 缺 DEEPSEEK_API_KEY 时明确失败，避免运行期出现模糊的 Codex 400。
+# shellcheck source=scripts/env-secrets.sh
+source "${script_dir}/env-secrets.sh"
+if ! aidevos_load_secrets; then
+  echo "WARNING: secrets file not found; copying the template may be needed." >&2
+  echo "  Template: ${script_dir}/secrets.env.example" >&2
+fi
+if ! aidevos_require_provider_key; then
+  exit 1
+fi
+
 if ! command -v java >/dev/null 2>&1; then
   echo "Java 21 is required but java was not found in PATH." >&2
   exit 1

@@ -231,8 +231,9 @@ class CodexExecutorTest {
 		context.setDescription("Implement a new feature");
 		context.getParameters().put("requestedModelId", "deepseek-v4-flash");
 
-		ExecutionResult result = executor(commandExecutor, "/workspace/project",
-			new CodexProperties(), modelResolver).execute(context);
+		ExecutionResult result = executorWithEnvironment(commandExecutor, "/workspace/project",
+			new CodexProperties(), modelResolver,
+			Map.of("OPENAI_API_KEY", "placeholder")).execute(context);
 
 		ArgumentCaptor<CommandOptions> optionsCaptor = ArgumentCaptor.forClass(CommandOptions.class);
 		verify(commandExecutor).execute(optionsCaptor.capture());
@@ -393,4 +394,32 @@ class CodexExecutorTest {
 		return modelResolver;
 	}
 
+	// ==================== PROVIDER-ENV-BOOTSTRAP-V1：缺凭据必须明确失败 ====================
+
+	@Test
+	void shouldFailFastWithClearMessageWhenCredentialEnvMissing() {
+		CommandExecutor commandExecutor = mock(CommandExecutor.class);
+
+		ModelResolver modelResolver = mock(ModelResolver.class);
+		when(modelResolver.resolve(nullable(String.class), nullable(String.class)))
+			.thenReturn(new ResolvedModel("deepseek-v4-flash", "deepseek-v4-flash", "deepseek",
+				"codex", "https://api.deepseek.com", "DEEPSEEK_API_KEY"));
+
+		ExecutionContext context = new ExecutionContext();
+		context.setDescription("Implement a new feature");
+		context.getParameters().put("requestedModelId", "deepseek-v4-flash");
+
+		CodexExecutor executor = executorWithEnvironment(commandExecutor, "/workspace/project",
+			new CodexProperties(), modelResolver, Map.of());
+
+		IllegalStateException exception = assertThrows(IllegalStateException.class,
+			() -> executor.execute(context));
+		assertTrue(exception.getMessage().contains("DEEPSEEK_API_KEY"),
+			"错误信息必须含缺失变量名");
+		assertTrue(exception.getMessage().contains("deepseek"),
+			"错误信息必须含 provider 名");
+		assertFalse(exception.getMessage().contains("sk-"),
+			"错误信息不得泄露 secret 值");
+		verify(commandExecutor, never()).execute(any(CommandOptions.class));
+	}
 }

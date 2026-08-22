@@ -28,6 +28,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ai_dev_os}
       OPENCLAW_GATEWAY_URL: ${OPENCLAW_GATEWAY_URL:-ws://host.docker.internal:18789}
       OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-}
+      # PROVIDER-ENV-BOOTSTRAP-V1: 透传 provider 凭据（运行 docker compose 前先
+      # source ~/.config/ai-dev-os/secrets.env，真实 key 不写入本文件）
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       AI_DEV_OS_WORKSPACE_ROOT: ${AI_DEV_OS_WORKSPACE_ROOT:-/workspace}
       CODEX_EXECUTABLE: ${CODEX_EXECUTABLE:-codex}
       TOOLS_MCP_ENABLED: "false"
