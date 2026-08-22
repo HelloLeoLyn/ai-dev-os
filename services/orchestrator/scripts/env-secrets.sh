@@ -31,19 +31,30 @@ aidevos_load_secrets() {
     echo "env-secrets: secrets file not found or unreadable: ${AI_DEV_OS_SECRETS_FILE}" >&2
     return 1
   fi
-  local line key
+  local line key value
   while IFS= read -r line || [[ -n "${line}" ]]; do
     # 去行首空白
     line="${line#"${line%%[![:space:]]*}"}"
+    # 去行尾 CR（兼容 CRLF 文件）
+    line="${line%$'\r'}"
     [[ -z "${line}" || "${line}" == \#* ]] && continue
     # 去掉可选 export 前缀
     line="${line#export }"
     [[ "${line}" == *=* ]] || continue
     key="${line%%=*}"
     [[ "${key}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    value="${line#*=}"
+    # 去掉合法的首尾单引号或双引号（仅当成对出现时；内部字符不动）
+    if [[ "${value}" == \'*\' ]]; then
+      value="${value#\'}"
+      value="${value%\'}"
+    elif [[ "${value}" == \"*\" ]]; then
+      value="${value#\"}"
+      value="${value%\"}"
+    fi
     if [[ -z "${!key:-}" ]]; then
-      # shellcheck disable=SC2163
-      export "${line}"
+      # 安全导出：key 已经过白名单校验，value 为普通字符串，不执行任何 shell 代码
+      export "${key}=${value}"
     fi
   done < "${AI_DEV_OS_SECRETS_FILE}"
   return 0
