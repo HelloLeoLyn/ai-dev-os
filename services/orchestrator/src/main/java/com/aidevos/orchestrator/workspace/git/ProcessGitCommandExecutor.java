@@ -89,7 +89,17 @@ public class ProcessGitCommandExecutor implements GitCommandExecutor {
 	@Override
 	public boolean push(String path, String remote, String branch) {
 		CommandResult result = run(List.of("git", "push", remote, branch), path);
-		return result.isSuccess();
+		if (!result.isSuccess()) {
+			// PUSH-EVIDENCE-CLOSEOUT：失败必须把 CommandResult 的真实证据（stderr
+			// 摘要 / exitCode / timeout）向上透传，不再只返回 false 丢弃 error。
+			throw new GitPushException(result.getExitCode(), result.getError(),
+				isTimeoutFailure(result.getError()) ? REMOTE_COMMAND_TIMEOUT : null);
+		}
+		return true;
+	}
+
+	private static boolean isTimeoutFailure(String error) {
+		return error != null && (error.contains("timed out") || error.contains("timeout"));
 	}
 
 	private String branch(String path) {

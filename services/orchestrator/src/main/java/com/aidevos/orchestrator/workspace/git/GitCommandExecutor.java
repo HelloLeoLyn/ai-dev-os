@@ -46,7 +46,10 @@ public interface GitCommandExecutor {
 
 	/**
 	 * Pushes the given branch to the remote and returns true on success. Never
-	 * merges, rebases, deletes branches or creates pull requests.
+	 * merges, rebases, deletes branches or creates pull requests. On failure
+	 * the real command evidence (stderr snippet, exit code, timeout) is carried
+	 * by a {@link GitPushException} so callers and audit/diagnosis never lose
+	 * the underlying reason.
 	 */
 	boolean push(String path, String remote, String branch);
 }

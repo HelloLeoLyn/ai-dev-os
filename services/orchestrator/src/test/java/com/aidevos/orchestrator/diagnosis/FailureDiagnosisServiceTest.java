@@ -225,6 +225,49 @@ class FailureDiagnosisServiceTest {
 		assertEquals(1, occurrences, "同一原始错误不得重复展示三遍");
 	}
 
+	/** C2. 非 timeout 的 git push 失败不得误判 PUSH_TIMEOUT（ssh 认证失败 → 规则 8 DELIVERY_STAGE_FAILED） */
+	@Test
+	void nonTimeoutPushFailureIsNotPushTimeout() {
+		DeliveryPipeline pipeline = new DeliveryPipeline("task-push-auth", NOW);
+		pipeline.advanceTo(DeliveryStage.PUSHING);
+		pipeline.markFailed(DeliveryFailureClass.RECOVERABLE,
+			"Remote push failed: git push failed (exitCode=128): "
+				+ "git@github.com: Permission denied (publickey)");
+		TaskFailureEvidence evidence = evidence(failedTask("task-push-auth", "Delivery failed"),
+			null, pipeline);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertNotNull(diagnosis);
+		assertEquals("DELIVERY_STAGE_FAILED", diagnosis.code(),
+			"非 timeout push 失败不得误判 PUSH_TIMEOUT");
+		assertEquals("FAILED", diagnosis.stage());
+		assertEquals(FailureCategory.DELIVERY, diagnosis.category());
+	}
+
+	/** C. PUSH-EVIDENCE-CLOSEOUT：push 超时 → PUSH_TIMEOUT（transient → RETRY_DELIVERY） */
+	@Test
+	void pushTimeoutDiagnosesPushTimeout() {
+		DeliveryPipeline pipeline = new DeliveryPipeline("task-push", NOW);
+		pipeline.advanceTo(DeliveryStage.PUSHING);
+		pipeline.markFailed(DeliveryFailureClass.TRANSIENT,
+			"Remote push failed: git push failed (exitCode=-1): Command timed out after PT60S");
+		TaskFailureEvidence evidence = evidence(failedTask("task-push", "Delivery failed"),
+			null, pipeline);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertNotNull(diagnosis);
+		assertEquals("PUSH_TIMEOUT", diagnosis.code());
+		assertEquals("Push", diagnosis.stage());
+		assertEquals(FailureCategory.DELIVERY, diagnosis.category());
+		assertEquals(RecommendedAction.RETRY_DELIVERY, diagnosis.recommendedAction());
+		assertTrue(diagnosis.retryable(), "timeout 属瞬时，必须 retryable");
+		assertTrue(diagnosis.evidence().stream()
+			.anyMatch(item -> item.contains("Command timed out after PT60S")),
+			"timeout evidence 必须进入 diagnosis evidence");
+	}
+
 	// ==================== KNOWN-FAILURE-AND-DIAGNOSIS-HISTORY-V1 ====================
 
 	private FailureDiagnosisService knownService(com.aidevos.orchestrator.audit.AuditService audit) {

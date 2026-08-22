@@ -163,6 +163,21 @@ public class FailureDiagnosisService {
 				evidenceItems, RecommendedAction.RETRY, true,
 				fingerprint("VALIDATION", "VALIDATION_FAILED", "validation failed", "delivery-validation"));
 		}
+		// 规则 9（PUSH-EVIDENCE-CLOSEOUT）：Push 超时 → PUSH_TIMEOUT。仅 timeout
+		// evidence 命中；ssh 认证失败 / remote reject 等其他 push 失败不归 transient，
+		// 走下方通用 DELIVERY_STAGE_FAILED。category 保持 DELIVERY（既有 RecoveryPolicy
+		// 已把 DELIVERY → RETRY_DELIVERY 有限自动重试），不改 Recovery budget。
+		if (containsAny(failureReason, "Remote push failed", "git push failed")
+				&& containsAny(failureReason, "timed out", "Command timed out after")) {
+			evidenceItems.add("timeoutEvidence=command timeout (PT60S)");
+			return build(evidence.task() == null ? null : evidence.task().getTaskId(),
+				"DELIVERY", "Push", null, "PUSH_TIMEOUT", "PUSH_TIMEOUT",
+				FailureCategory.DELIVERY,
+				"Git push timed out (transient delivery/network failure)",
+				"git push 命令级超时被强制终止（CommandExecutor timeout），属瞬时网络/交付问题，可直接重试推送（RETRY_DELIVERY）。",
+				evidenceItems, RecommendedAction.RETRY_DELIVERY, true,
+				fingerprint("DELIVERY", "PUSH_TIMEOUT", "git push timed out", "delivery-push"));
+		}
 		// 规则 8：其他 Delivery FAILED → 具体 stage + failureReason（不显示裸 DELIVERY_FAILED）
 		return build(evidence.task() == null ? null : evidence.task().getTaskId(),
 			"DELIVERY", stage, null, pipeline.getFailureClass() == null

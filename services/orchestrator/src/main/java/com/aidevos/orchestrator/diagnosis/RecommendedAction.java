@@ -8,5 +8,6 @@ public enum RecommendedAction {
 	REPLAN,
 	FIX_CONFIGURATION,
 	HUMAN_INTERVENTION,
+	RETRY_DELIVERY,
 	NONE
 }
