@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -20,6 +21,7 @@ import com.aidevos.orchestrator.executor.command.policy.CommandPolicy;
 import com.aidevos.orchestrator.executor.command.policy.PolicyDecision;
 import com.aidevos.orchestrator.executor.command.policy.PolicyAction;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import com.aidevos.orchestrator.network.ProxyEnvironmentService;
 
@@ -29,25 +31,38 @@ public class CommandExecutor {
 	private final CommandPolicy commandPolicy;
 	private final ApprovalGate approvalGate;
 	private final ProxyEnvironmentService proxyEnvironmentService;
+	private final Duration defaultTimeout;
 
 	public CommandExecutor() {
-		this(options -> PolicyDecision.allow("policy-disabled"), new ApprovalGate(), null);
+		this(options -> PolicyDecision.allow("policy-disabled"), new ApprovalGate(), null,
+			Duration.ofMinutes(15));
 	}
 
 	public CommandExecutor(CommandPolicy commandPolicy) {
-		this(commandPolicy, new ApprovalGate(), null);
+		this(commandPolicy, new ApprovalGate(), null, Duration.ofMinutes(15));
 	}
 
 	public CommandExecutor(CommandPolicy commandPolicy, ApprovalGate approvalGate) {
-		this(commandPolicy, approvalGate, null);
+		this(commandPolicy, approvalGate, null, Duration.ofMinutes(15));
 	}
 
-	@Autowired
 	public CommandExecutor(CommandPolicy commandPolicy, ApprovalGate approvalGate,
 			ProxyEnvironmentService proxyEnvironmentService) {
+		this(commandPolicy, approvalGate, proxyEnvironmentService, Duration.ofMinutes(15));
+	}
+
+	/**
+	 * 测试/装配共用构造：显式默认超时（Spring 注入 ${executor.command.default-timeout:15m}）。
+	 * RUNTIME-RELIABILITY-V1：所有命令必须有界，禁止无限 waitFor。
+	 */
+	@Autowired
+	public CommandExecutor(CommandPolicy commandPolicy, ApprovalGate approvalGate,
+			ProxyEnvironmentService proxyEnvironmentService,
+			@Value("${executor.command.default-timeout:15m}") Duration defaultTimeout) {
 		this.commandPolicy = commandPolicy;
 		this.approvalGate = approvalGate;
 		this.proxyEnvironmentService = proxyEnvironmentService;
+		this.defaultTimeout = defaultTimeout == null ? Duration.ofMinutes(15) : defaultTimeout;
 	}
 
 	public CommandResult execute(List<String> command) {
@@ -88,15 +103,16 @@ public class CommandExecutor {
 			try (ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor()) {
 				Future<String> output = streamExecutor.submit(() -> read(runningProcess.getInputStream()));
 				Future<String> error = streamExecutor.submit(() -> read(runningProcess.getErrorStream()));
-				if (options.getTimeout() != null && !runningProcess.waitFor(
-						options.getTimeout().toNanos(), TimeUnit.NANOSECONDS)) {
+				// RUNTIME-RELIABILITY-V1：统一默认超时，禁止无限 waitFor。
+				// 未显式设置 timeout 的命令（如本地 git commit/status/diff）也必须有界。
+				Duration effectiveTimeout = options.getTimeout() != null
+					? options.getTimeout() : defaultTimeout;
+				if (!runningProcess.waitFor(effectiveTimeout.toNanos(), TimeUnit.NANOSECONDS)) {
 					runningProcess.descendants().forEach(ProcessHandle::destroyForcibly);
 					runningProcess.destroyForcibly();
 					runningProcess.waitFor();
-					return result(false, -1, "", "Command timed out after " + options.getTimeout());
-				}
-				if (options.getTimeout() == null) {
-					runningProcess.waitFor();
+					return result(false, -1, "",
+						"Command timed out after " + effectiveTimeout);
 				}
 				int exitCode = runningProcess.exitValue();
 

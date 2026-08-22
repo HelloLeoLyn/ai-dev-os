@@ -59,6 +59,11 @@ public class ExecutionAttempt {
 		return true;
 	}
 
+	/** RUNTIME-RELIABILITY-V1：心跳戳（JobWorker 周期写入，投影据此判 EXECUTION stall）。 */
+	public synchronized void touchHeartbeat(Instant time) {
+		this.heartbeatAt = time == null ? Instant.now() : time;
+	}
+
 	public synchronized boolean markSucceeded(Instant time) {
 		if (status != ExecutionAttemptStatus.RUNNING) {
 			return false;
@@ -101,10 +106,6 @@ public class ExecutionAttempt {
 		this.leaseOwner = lease.owner();
 		this.leaseToken = lease.token();
 		this.leaseExpiresAt = lease.expiresAt();
-	}
-
-	public synchronized void touchHeartbeat(Instant time) {
-		this.heartbeatAt = time;
 	}
 
 	public synchronized void clearLease() {

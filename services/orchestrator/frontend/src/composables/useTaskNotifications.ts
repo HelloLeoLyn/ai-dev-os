@@ -65,7 +65,7 @@ function persistNotifications(): void {
   saveList(NOTIFICATIONS_KEY, state.notifications.slice(0, 50))
 }
 
-async function executionSummary(task: TaskRecord): Promise<{
+export async function executionSummary(task: TaskRecord): Promise<{
   message: string
   resultSummary: string | null
   artifactCount: number | null
@@ -83,9 +83,14 @@ async function executionSummary(task: TaskRecord): Promise<{
     const summaries = await getExecutionRecords({ taskId: task.taskId })
     const records = await Promise.all(summaries.map((record) => getExecutionRecord(record.id)))
     const latest = [...records].sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''))[0]
-    const message = latest?.message || latest?.output || task.errorMessage
+    const failedRecord = records.find((record) => record.status === 'FAILED')
+    // TASK-WORKFLOW-STATE-CONSISTENCY-FIX：Execution SUCCESS ≠ Task SUCCESS。
+    // FAILED 任务的通知必须优先使用 task.errorMessage / 失败记录，禁止携带 SUCCESS execution message。
+    const message = task.status === 'FAILED'
+      ? (task.errorMessage || failedRecord?.message || failedRecord?.output || latest?.output || '执行失败，后端未返回错误详情。')
+      : (latest?.message || latest?.output || task.errorMessage || '任务执行完成。')
     return {
-      message: message || (task.status === 'FAILED' ? '执行失败，后端未返回错误详情。' : '任务执行完成。'),
+      message,
       resultSummary: message ? message.slice(0, 240) : null,
       artifactCount: records.reduce((count, record) => count + record.artifacts.length, 0),
       completedAt: latest?.completedAt || task.updatedAt,

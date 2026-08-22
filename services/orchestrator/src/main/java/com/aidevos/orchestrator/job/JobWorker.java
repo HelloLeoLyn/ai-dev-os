@@ -13,6 +13,9 @@ import java.util.concurrent.TimeUnit;
 
 import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.audit.EventType;
+import com.aidevos.orchestrator.execution.ExecutionAttempt;
+import com.aidevos.orchestrator.execution.ExecutionAttemptRepository;
+import com.aidevos.orchestrator.execution.ExecutionAttemptStatus;
 import com.aidevos.orchestrator.execution.ExecutionCapture;
 import com.aidevos.orchestrator.execution.ExecutionEngine;
 import com.aidevos.orchestrator.execution.ExecutionRecordManager;
@@ -34,6 +37,7 @@ public class JobWorker {
 	private final LeaseableJobRepository jobRepository;
 	private final AuditService auditService;
 	private final OutboxTransactions outboxTransactions;
+	private volatile ExecutionAttemptRepository attemptRepository;
 	private final BlockingQueue<ExecutionJob> queue;
 	private final ExecutorService workerExecutor;
 	private final ScheduledExecutorService heartbeatExecutor;
@@ -124,6 +128,12 @@ public class JobWorker {
 		this.shutdownTimeout = shutdownTimeout == null ? DEFAULT_SHUTDOWN_TIMEOUT : shutdownTimeout;
 	}
 
+	/** RUNTIME-RELIABILITY-V1：心跳同时戳 ExecutionAttempt.heartbeatAt（投影的 EXECUTION 心跳证据）。 */
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	public void setExecutionAttemptRepository(ExecutionAttemptRepository value) {
+		this.attemptRepository = value;
+	}
+
 	public boolean submit(ExecutionJob job) {
 		return queue.offer(job);
 	}
@@ -197,6 +207,24 @@ public class JobWorker {
 		}
 		else {
 			activeLease = null;
+		}
+		stampAttemptHeartbeat(lease.jobId(), now);
+	}
+
+	private void stampAttemptHeartbeat(String jobId, Instant now) {
+		if (attemptRepository == null) {
+			return;
+		}
+		try {
+			for (ExecutionAttempt attempt : attemptRepository.getByJob(jobId)) {
+				if (attempt.getStatus() == ExecutionAttemptStatus.RUNNING) {
+					attempt.touchHeartbeat(now);
+					attemptRepository.save(attempt);
+				}
+			}
+		}
+		catch (RuntimeException ignored) {
+			// 心跳戳失败不影响租约续期主流程；下次心跳重试。
 		}
 	}
 

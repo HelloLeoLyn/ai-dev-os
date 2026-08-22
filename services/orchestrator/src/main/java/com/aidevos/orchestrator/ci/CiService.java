@@ -124,6 +124,8 @@ public class CiService {
 		}
 		CiRunResult result = provider.getStatus(run.getPipelineId());
 		applyStatus(run, result, created);
+		run.markPolled(); // RUNTIME-RELIABILITY-V1：每次 poll 记录 lastPolledAt
+		repository.save(run);
 		return run;
 	}
 

@@ -4,11 +4,12 @@ import { useRoute } from 'vue-router'
 import type { PlanApprovalRequest } from '../types/planApproval'
 import type { TaskRecord } from '../types/task'
 import type { WorkflowProjection } from '../services/taskWorkflow'
+import type { RecoveryProjection, Stage } from '../api/recovery'
 import StatusBadge from './StatusBadge.vue'
 import { getBacklogItem } from '../api/backlog'
 import type { BacklogItem } from '../types/backlog'
 
-const props = defineProps<{ task: TaskRecord; approval: PlanApprovalRequest | null; workflow: WorkflowProjection; nextActionHref?: string }>()
+const props = defineProps<{ task: TaskRecord; approval: PlanApprovalRequest | null; workflow: WorkflowProjection; projection?: RecoveryProjection | null; nextActionHref?: string }>()
 const route = useRoute()
 const advancedVisible = ref(false)
 const sourceBacklog = ref<BacklogItem | null>(null)
@@ -25,6 +26,40 @@ watch(() => props.task.sourceBacklogItemId, async id => {
   if (!id) return
   try { sourceBacklog.value = await getBacklogItem(id) } catch { /* old or unavailable source remains hidden */ }
 }, { immediate: true })
+
+// ===== 状态权威（TASK-WORKFLOW-STATE-CONSISTENCY-FIX）=====
+// projection 存在时，Current stage / Progress / Next action 统一来自 RecoveryProjection；
+// task.status 旧推导（workflow）仅在 projection 不可用时作为 fallback，不再自行解释 workflow stage。
+const STAGE_LABELS: Record<Stage, string> = {
+  PLANNING: 'Planning',
+  PLAN_APPROVAL: 'Plan approval',
+  WORKSPACE_PREPARATION: 'Workspace',
+  CODE_GENERATION: 'Code generation',
+  EXECUTION: 'Execution',
+  REVIEW: 'Review',
+  PROMOTION: 'Promotion',
+  CHANGE: 'Change',
+  VALIDATION: 'Validation',
+  QUALITY_GATE: 'Quality gate',
+  COMMIT: 'Commit',
+  REMOTE_PUSH: 'Remote push',
+  PULL_REQUEST: 'Pull request',
+  CI: 'CI',
+  COMPLETE: 'Complete',
+}
+const stageLabel = computed(() => {
+  if (props.projection) return STAGE_LABELS[props.projection.currentStage] || props.projection.currentStage
+  return props.workflow.label
+})
+const progressStateLabel = computed(() => props.projection ? props.projection.progressState : null)
+const nextActionLabel = computed(() => {
+  const projection = props.projection
+  if (projection) {
+    if (projection.blocker) return projection.blocker.summary
+    return projection.progressState === 'COMPLETED' ? 'No action required' : projection.progressState
+  }
+  return props.workflow.nextAction
+})
 </script>
 
 <template>
@@ -37,8 +72,9 @@ watch(() => props.task.sourceBacklogItemId, async id => {
     <dl class="workspace-context">
       <div><dt>Project</dt><dd>{{ task.projectId }}</dd></div>
       <div><dt>Workspace</dt><dd>{{ task.workspaceId || '—' }}</dd></div>
-      <div><dt>Current stage</dt><dd>{{ workflow.label }}</dd></div>
-      <div><dt>Next action</dt><dd><a v-if="nextActionHref" :href="nextActionHref">{{ workflow.nextAction }}</a><template v-else>{{ workflow.nextAction }}</template></dd></div>
+      <div><dt>Current stage</dt><dd>{{ stageLabel }}</dd></div>
+      <div v-if="progressStateLabel"><dt>Progress</dt><dd>{{ progressStateLabel }}</dd></div>
+      <div><dt>Next action</dt><dd><a v-if="nextActionHref" :href="nextActionHref">{{ nextActionLabel }}</a><template v-else>{{ nextActionLabel }}</template></dd></div>
     </dl>
     <div v-if="sourceBacklog" class="source-lineage"><strong>Source</strong><RouterLink :to="`/backlog?item=${encodeURIComponent(sourceBacklog.backlogItemId)}`">Backlog</RouterLink><template v-if="sourceBacklog.recommendationContext"><span>→ Recommendation {{ sourceBacklog.recommendationContext.recommendationId }}</span><RouterLink :to="`/tasks/${encodeURIComponent(sourceBacklog.recommendationContext.sourceTaskId)}/analysis`">→ Analysis</RouterLink><RouterLink :to="`/tasks/${encodeURIComponent(sourceBacklog.recommendationContext.sourceTaskId)}`">→ Original Task</RouterLink></template></div>
     <nav class="workspace-tabs" aria-label="Task workspace">

@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import com.aidevos.orchestrator.openclaw.client.OpenClawClient;
 import com.aidevos.orchestrator.openclaw.config.OpenClawProperties;
@@ -73,7 +74,16 @@ public class OpenClawTaskService {
 
 	private CompletableFuture<GatewayResponse> request(String method, Map<String, Object> params) {
 		if (!openClawClient.isConnected()) {
-			openClawClient.connect().join();
+			// RUNTIME-RELIABILITY-V1：connect 必须有界，禁止无限 join。
+			try {
+				openClawClient.connect().get(15, TimeUnit.SECONDS);
+			}
+			catch (Exception exception) {
+				return CompletableFuture.failedFuture(new IllegalStateException(
+					"OpenClaw connect timed out or failed: "
+						+ (exception.getMessage() == null ? exception.getClass().getSimpleName()
+							: exception.getMessage()), exception));
+			}
 		}
 		return openClawClient.request(method, params);
 	}

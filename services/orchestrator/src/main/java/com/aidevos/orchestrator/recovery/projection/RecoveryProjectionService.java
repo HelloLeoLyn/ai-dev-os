@@ -21,6 +21,9 @@ import com.aidevos.orchestrator.delivery.DeliveryStatus;
 import com.aidevos.orchestrator.diagnosis.FailureCategory;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosis;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosisService;
+import com.aidevos.orchestrator.execution.ExecutionAttempt;
+import com.aidevos.orchestrator.execution.ExecutionAttemptRepository;
+import com.aidevos.orchestrator.execution.ExecutionAttemptStatus;
 import com.aidevos.orchestrator.execution.query.ExecutionRecordDetail;
 import com.aidevos.orchestrator.execution.query.ExecutionRecordQueryService;
 import com.aidevos.orchestrator.execution.query.ExecutionRecordSummary;
@@ -110,6 +113,7 @@ public class RecoveryProjectionService {
 	private final RecoveryAttemptRepository recoveryAttemptRepository;
 	private final ExecutionRecordQueryService executionRecordQueryService;
 	private final ExecutionWorkspacePromotionService promotionService;
+	private final ExecutionAttemptRepository executionAttemptRepository;
 	private final StallPolicy stallPolicy;
 
 	public RecoveryProjectionService(TaskCenterService taskCenterService,
@@ -130,6 +134,7 @@ public class RecoveryProjectionService {
 			RecoveryAttemptRepository recoveryAttemptRepository,
 			ExecutionRecordQueryService executionRecordQueryService,
 			ExecutionWorkspacePromotionService promotionService,
+			ExecutionAttemptRepository executionAttemptRepository,
 			StallPolicy stallPolicy) {
 		this.taskCenterService = taskCenterService;
 		this.deliveryPipelineService = deliveryPipelineService;
@@ -149,6 +154,7 @@ public class RecoveryProjectionService {
 		this.recoveryAttemptRepository = recoveryAttemptRepository;
 		this.executionRecordQueryService = executionRecordQueryService;
 		this.promotionService = promotionService;
+		this.executionAttemptRepository = executionAttemptRepository;
 		this.stallPolicy = stallPolicy == null ? new StallPolicy() : stallPolicy;
 	}
 
@@ -917,11 +923,31 @@ public class RecoveryProjectionService {
 				new RecoveryPoint(Stage.CI, Stage.CI, completedStages(e), List.of()));
 		}
 		return switch (ci.getStatus()) {
-			case PENDING, RUNNING -> RecoveryProjection.of(task.getTaskId(), Stage.CI,
-				ProgressState.WAITING_EXTERNAL, null,
-				ciActiveActions(ci.getStatus()),
-				evidence(task, pipeline, e, null, "CI_" + ci.getStatus()),
-				new RecoveryPoint(Stage.CI, Stage.CI, completedStages(e), List.of()));
+			case PENDING, RUNNING -> {
+				// RUNTIME-RELIABILITY-V1：provider 仍明确 RUNNING；只有 poll 证据缺失（poller 中断）
+				// 才允许 SUSPECTED_STALL（lastPolledAt 为空 = 无证据，保持 WAITING_EXTERNAL）
+				Instant lastPolled = ci.getLastPolledAt();
+				if (lastPolled != null
+						&& lastPolled.isBefore(Instant.now().minus(stallPolicy.ciPollStale()))) {
+					CurrentBlocker blocker = new CurrentBlocker("CI_POLL_STALLED",
+						FailureCategory.DELIVERY,
+						"CI poller has not recorded evidence for over "
+							+ stallPolicy.ciPollStale().toMinutes() + "m",
+						"ciRun=" + ci.getCiRunId() + " lastPolledAt=" + lastPolled,
+						Stage.CI, DeliveryFailureClass.TRANSIENT, true);
+					yield RecoveryProjection.of(task.getTaskId(), Stage.CI,
+						ProgressState.SUSPECTED_STALL, blocker, stallActions(),
+						evidence(task, pipeline, e, blocker, "CI_" + ci.getStatus(),
+							0, 0, null, ProgressSource.PROVIDER),
+						new RecoveryPoint(Stage.CI, Stage.CI, completedStages(e), List.of()));
+				}
+				yield RecoveryProjection.of(task.getTaskId(), Stage.CI,
+					ProgressState.WAITING_EXTERNAL, null,
+					ciActiveActions(ci.getStatus()),
+					evidence(task, pipeline, e, null, "CI_" + ci.getStatus(),
+						0, 0, null, ProgressSource.PROVIDER),
+					new RecoveryPoint(Stage.CI, Stage.CI, completedStages(e), List.of()));
+			}
 			case SUCCESS -> RecoveryProjection.of(task.getTaskId(), Stage.CI,
 				ProgressState.RUNNING, null,
 				passiveActions(true), evidence(task, pipeline, e, null, "CI_SUCCESS"),
@@ -967,10 +993,11 @@ public class RecoveryProjectionService {
 
 	/** 前半段真实实体快照（PlanRun / ExecutionRecord / ExecutionWorkspace / Review / ChangeSet）。 */
 	private record PreDeliverySnapshot(PlanRun planRun, ExecutionRecordDetail execution,
-			ExecutionWorkspace workspace, ExecutionWorkspaceReview review, ChangeSet change) {
+			ExecutionWorkspace workspace, ExecutionWorkspaceReview review, ChangeSet change,
+			Instant lastHeartbeatAt) {
 
 		static PreDeliverySnapshot empty() {
-			return new PreDeliverySnapshot(null, null, null, null, null);
+			return new PreDeliverySnapshot(null, null, null, null, null, null);
 		}
 	}
 
@@ -983,7 +1010,32 @@ public class RecoveryProjectionService {
 		ExecutionWorkspaceReview review = workspace == null ? null
 			: safeReview(task.getTaskId());
 		ChangeSet change = latestChange(task.getTaskId());
-		return new PreDeliverySnapshot(planRun, execution, workspace, review, change);
+		// RUNTIME-RELIABILITY-V1：EXECUTION 心跳证据 = 最新 RUNNING attempt 的 heartbeatAt
+		Instant lastHeartbeat = execution == null || isBlank(execution.jobId()) ? null
+			: latestAttemptHeartbeat(execution.jobId());
+		return new PreDeliverySnapshot(planRun, execution, workspace, review, change,
+			lastHeartbeat);
+	}
+
+	private Instant latestAttemptHeartbeat(String jobId) {
+		if (executionAttemptRepository == null) {
+			return null;
+		}
+		try {
+			List<ExecutionAttempt> attempts = executionAttemptRepository.getByJob(jobId);
+			Instant latest = null;
+			for (ExecutionAttempt attempt : attempts) {
+				if (attempt.getStatus() == ExecutionAttemptStatus.RUNNING
+						&& attempt.getHeartbeatAt() != null
+						&& (latest == null || attempt.getHeartbeatAt().isAfter(latest))) {
+					latest = attempt.getHeartbeatAt();
+				}
+			}
+			return latest;
+		}
+		catch (RuntimeException exception) {
+			return null;
+		}
 	}
 
 	private ExecutionRecordDetail latestExecution(String taskId) {
@@ -1272,9 +1324,28 @@ public class RecoveryProjectionService {
 		String status = execution.status() == null ? "" : execution.status();
 		switch (status) {
 			case "RUNNING", "STARTING" -> {
+				// RUNTIME-RELIABILITY-V1：EXECUTION 心跳证据 -> SUSPECTED_STALL（无心跳证据则保持 RUNNING）
+				Instant heartbeat = snap.lastHeartbeatAt();
+				ProgressState state = interpretStall(Stage.EXECUTION, heartbeat, Instant.now(),
+					ProgressSource.PROCESS);
+				if (state == ProgressState.SUSPECTED_STALL) {
+					CurrentBlocker blocker = new CurrentBlocker("EXECUTION_STALLED",
+						FailureCategory.UNKNOWN,
+						"Execution has been running without heartbeat for over "
+							+ stallPolicy.softStall(Stage.EXECUTION).toMinutes() + "m",
+						"lastHeartbeat=" + heartbeat, Stage.EXECUTION,
+						DeliveryFailureClass.TRANSIENT, true);
+					return RecoveryProjection.of(task.getTaskId(), Stage.EXECUTION,
+						ProgressState.SUSPECTED_STALL, blocker, stallActions(),
+						evidence(task, null, DeliveryEntities.empty(), blocker,
+							"EXECUTION_RUNNING", 0, 0, null, ProgressSource.PROCESS),
+						new RecoveryPoint(Stage.EXECUTION, Stage.EXECUTION,
+							frontCompletedStages(snap), List.of()));
+				}
 				return RecoveryProjection.of(task.getTaskId(), Stage.EXECUTION,
 					ProgressState.RUNNING, null, passiveActions(true),
-					evidence(task, null, DeliveryEntities.empty(), null, "EXECUTION_RUNNING"),
+					evidence(task, null, DeliveryEntities.empty(), null, "EXECUTION_RUNNING",
+						0, 0, null, ProgressSource.PROCESS),
 					new RecoveryPoint(Stage.EXECUTION, Stage.EXECUTION,
 						frontCompletedStages(snap), List.of()));
 			}
@@ -1521,7 +1592,9 @@ public class RecoveryProjectionService {
 			completed.add(Stage.CODE_GENERATION);
 			completed.add(Stage.EXECUTION);
 		}
-		if (snap.review() != null && snap.review().isComplete()) {
+		if (snap.execution() != null && "SUCCESS".equals(snap.execution().status())
+				&& snap.review() != null && snap.review().isComplete()) {
+			// REVIEW 必须排在 EXECUTION 之后：仅凭孤立 review 证据不得越级标记完成
 			completed.add(Stage.REVIEW);
 		}
 		if (snap.workspace() != null

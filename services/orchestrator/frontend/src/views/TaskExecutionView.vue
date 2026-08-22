@@ -373,7 +373,8 @@ let projectionPollTimer: number | undefined
 
 async function loadProjection(force = false): Promise<void> {
   if (!taskId) return
-  // §十八：WAITING_HUMAN 无需高频 poll——人工决策后由 action POST 的 after projection 更新
+  // §十八修正：WAITING_HUMAN 只降低 15s 定时 polling 频率（跳过普通轮询）；
+  // 任何 force 调用（task 状态迁移 / recovery action 后 / 手动刷新）都必须重新拉取权威投影。
   if (!force && projection.value?.progressState === 'WAITING_HUMAN') return
   projectionLoading.value = true
   try {
@@ -397,6 +398,7 @@ async function runRecoveryAction(action: RecoveryActionType): Promise<void> {
   try {
     const result = await executeRecoveryAction(taskId, action)
     if (result.after) {
+      // 即时 UI 更新（Dispatcher 返回的权威快照）
       projection.value = result.after
     }
     if (!result.accepted || !result.executed) {
@@ -408,6 +410,8 @@ async function runRecoveryAction(action: RecoveryActionType): Promise<void> {
     void Promise.all([
       loadExecutionState().catch(() => undefined),
       taskTimeline.load(taskId).catch(() => undefined),
+      // recovery action 完成后必须 force refresh，确保投影与后端权威状态收敛
+      loadProjection(true).catch(() => undefined),
     ]).then(() => undefined)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : 'Action failed')
@@ -429,14 +433,14 @@ onUnmounted(() => {
     window.clearInterval(projectionPollTimer)
   }
 })
-watch(monitoredTask, () => { void Promise.all([context.load(taskId), loadExecutionState(), taskTimeline.load(taskId), loadProjection()]) })
+watch(monitoredTask, () => { void Promise.all([context.load(taskId), loadExecutionState(), taskTimeline.load(taskId), loadProjection(true)]) })
 function reload(): void { void Promise.all([context.load(taskId), loadExecutionState(), taskTimeline.load(taskId), loadProjection(true)]) }
 </script>
 
 <template><section class="page-stack">
   <AsyncState :loading="context.loading.value || executions.loading.value" :error="context.errorMessage.value || executions.errorMessage.value" :empty="!context.loading.value && !context.task.value" empty-text="Task 不存在" @retry="reload">
   <template v-if="context.task.value">
-    <TaskWorkspaceHeader v-if="workflow" :task="context.task.value" :approval="context.approval.value" :workflow="workflow" :next-action-href="requiresCodingApproval ? '#coding-approval' : undefined" />
+    <TaskWorkspaceHeader v-if="workflow" :task="context.task.value" :approval="context.approval.value" :workflow="workflow" :projection="projection" :next-action-href="requiresCodingApproval ? '#coding-approval' : undefined" />
     <!-- A. Workflow Control Center（唯一主状态卡，authority = RecoveryProjection） -->
     <WorkflowControlCenter :projection="projection" :loading="projectionLoading" :error="projectionError" :busy-action="busyAction" @action="runRecoveryAction" @refresh="loadProjection(true)" />
     <!-- B. Workflow Timeline（Stage Catalog 全链，一眼看当前位置） -->

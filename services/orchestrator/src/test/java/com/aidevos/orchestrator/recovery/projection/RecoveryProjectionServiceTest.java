@@ -24,6 +24,9 @@ import com.aidevos.orchestrator.diagnosis.FailureCategory;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosis;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosisService;
 import com.aidevos.orchestrator.diagnosis.RecommendedAction;
+import com.aidevos.orchestrator.execution.ExecutionAttempt;
+import com.aidevos.orchestrator.execution.ExecutionAttemptRepository;
+import com.aidevos.orchestrator.execution.ExecutionAttemptStatus;
 import com.aidevos.orchestrator.execution.query.ExecutionRecordDetail;
 import com.aidevos.orchestrator.execution.query.ExecutionRecordQueryService;
 import com.aidevos.orchestrator.execution.query.ExecutionRecordSummary;
@@ -103,6 +106,8 @@ class RecoveryProjectionServiceTest {
 		mock(ExecutionRecordQueryService.class);
 	private final ExecutionWorkspacePromotionService promotionService =
 		mock(ExecutionWorkspacePromotionService.class);
+	private final ExecutionAttemptRepository executionAttemptRepository =
+		mock(ExecutionAttemptRepository.class);
 
 	private RecoveryProjectionService service;
 
@@ -113,7 +118,7 @@ class RecoveryProjectionServiceTest {
 			approvalRepository, changeService, commitService, qualityGateService,
 			pullRequestService, remoteGitService, new StageCatalog(), new ActionCatalog(),
 			new RecoveryPolicy(), recoveryAttemptRepository, executionRecordQueryService,
-			promotionService, new StallPolicy());
+			promotionService, executionAttemptRepository, new StallPolicy());
 		when(recoveryAttemptRepository.findByFingerprint(org.mockito.ArgumentMatchers.any(),
 			org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
 			.thenReturn(List.of());
@@ -918,6 +923,28 @@ class RecoveryProjectionServiceTest {
 		assertEquals(1, projection.allowedActions().size());
 	}
 
+	// ==================== RUNTIME-RELIABILITY-V2 测试：execution 未完成时 REVIEW 不得越级 ====================
+
+	@Test
+	void reviewNotCompletedBeforeExecutionSuccess() {
+		// task-ed2e1243 真实场景：latest execution = WAITING_APPROVAL（非 SUCCESS），
+		// review 证据完整 —— REVIEW 仍不得标 Completed（链序：REVIEW 在 EXECUTION 之后）
+		TaskRecord task = task(TaskStatus.CODING, "pr-1");
+		stubTask(task);
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(null);
+		stubPreDelivery(planRun(PlanRunStatus.FAILED),
+			executionDetail("WAITING_APPROVAL", null, null),
+			workspace(ExecutionWorkspaceStatus.COMPLETED), review(true));
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(null);
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertFalse(projection.recoveryPoint().completedStages().contains(Stage.REVIEW),
+			"execution 未 SUCCESS 时 REVIEW 不得标 Completed（孤立 review 证据不越级）");
+		assertFalse(projection.recoveryPoint().completedStages().contains(Stage.EXECUTION),
+			"WAITING_APPROVAL 未完成 EXECUTION");
+	}
+
 	// ==================== V1-D 新测试 6：REVIEW incomplete -> WAITING_HUMAN + PROMOTE 禁用 ====================
 
 	@Test
@@ -1266,5 +1293,115 @@ class RecoveryProjectionServiceTest {
 			"RUNNING + completedAt 并存 -> STATE_CORRUPTION（不是 stall）");
 		assertEquals("STATE_CORRUPTION", projection.blocker().code());
 		assertEquals(1, projection.allowedActions().size());
+	}
+
+	// ==================== RUNTIME-RELIABILITY-V1：CI poll 证据 ====================
+
+	private DeliveryPipeline ciPipelineWithRun(CiRunRecord run) {
+		DeliveryPipeline pipeline = pipeline();
+		pipeline.advanceTo(DeliveryStage.CI_CHECKING);
+		pipeline.bindPullRequest("pr-1");
+		pipeline.bindCiRun("ci-1");
+		stubTask(task(TaskStatus.CODING));
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(pipeline);
+		when(pullRequestService.get("pr-1")).thenReturn(Optional.of(pr(PullRequestStatus.OPEN)));
+		when(ciRepository.get("ci-1")).thenReturn(run);
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(null);
+		return pipeline;
+	}
+
+	@Test
+	void ciRunningWithStalePollEvidenceProjectsSuspectedStall() {
+		CiRunRecord run = ci(CiStatus.RUNNING);
+		run.markPolled(Instant.now().minusSeconds(180)); // 3m 前最后 poll（阈值 2m）
+		ciPipelineWithRun(run);
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.SUSPECTED_STALL, projection.progressState(),
+			"poller 长期无证据且 provider 仍 RUNNING -> SUSPECTED_STALL（不伪造失败）");
+		assertEquals("CI_POLL_STALLED", projection.blocker().code());
+		assertTrue(find(projection.allowedActions(), RecoveryActionType.REFRESH).enabled());
+		assertNull(find(projection.allowedActions(), RecoveryActionType.RETRY));
+	}
+
+	@Test
+	void ciRunningWithFreshPollStaysWaitingExternal() {
+		CiRunRecord run = ci(CiStatus.RUNNING);
+		run.markPolled(Instant.now().minusSeconds(10)); // 10s 前 poll 过
+		ciPipelineWithRun(run);
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.WAITING_EXTERNAL, projection.progressState(),
+			"provider RUNNING + 有新鲜 poll 证据 -> WAITING_EXTERNAL");
+	}
+
+	// ==================== RUNTIME-RELIABILITY-V1：EXECUTION 心跳证据 ====================
+
+	private ExecutionAttempt runningAttempt(Instant heartbeatAt) {
+		return ExecutionAttempt.restore("attempt-1", "job-1", 1, "exec-1",
+			ExecutionAttemptStatus.RUNNING, null, null, null, heartbeatAt, null, 0,
+			Instant.now().minusSeconds(600), Instant.now().minusSeconds(600), null);
+	}
+
+	private ExecutionRecordDetail executionRunningDetail() {
+		// RUNNING 记录 completedAt 必须为 null（否则触发 STATE_CORRUPTION）
+		return new ExecutionRecordDetail("exec-1", TASK_ID, "agent", "executor", "RUNNING",
+			"message", "output", null, List.of(), "exec-1", "job-1", "pr-1", "step-1",
+			"attempt-1", "/ws/execution", "sandbox", null, "branch", "before", "after",
+			1, null, null, null, null, null, null, null, "CODING", null,
+			Instant.now().minusSeconds(300), null);
+	}
+
+	private DeliveryPipeline preDeliveryPipelineWithExecution(ExecutionRecordDetail detail) {
+		stubTask(task(TaskStatus.CODING, "pr-1"));
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(null);
+		PlanRun plan = planRun(PlanRunStatus.SUCCESS);
+		when(planRunRepository.get("pr-1")).thenReturn(plan);
+		stubExecution(detail);
+		ExecutionWorkspace ready = workspace(ExecutionWorkspaceStatus.READY);
+		when(promotionService.findWorkspace(TASK_ID)).thenReturn(ready);
+		when(changeService.getChangesByTask(TASK_ID)).thenReturn(List.of());
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(null);
+		return null;
+	}
+
+	@Test
+	void executionRunningWithStaleHeartbeatProjectsSuspectedStall() {
+		preDeliveryPipelineWithExecution(executionRunningDetail());
+		when(executionAttemptRepository.getByJob("job-1"))
+			.thenReturn(List.of(runningAttempt(Instant.now().minusSeconds(1800)))); // 30m 前心跳
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(Stage.EXECUTION, projection.currentStage());
+		assertEquals(ProgressState.SUSPECTED_STALL, projection.progressState(),
+			"RUNNING 但心跳超 15m 阈值 -> SUSPECTED_STALL");
+		assertEquals("EXECUTION_STALLED", projection.blocker().code());
+	}
+
+	@Test
+	void executionRunningWithFreshHeartbeatStaysRunning() {
+		preDeliveryPipelineWithExecution(executionRunningDetail());
+		when(executionAttemptRepository.getByJob("job-1"))
+			.thenReturn(List.of(runningAttempt(Instant.now().minusSeconds(60)))); // 1m 前心跳
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.RUNNING, projection.progressState(),
+			"新鲜心跳 -> RUNNING（不误判）");
+		assertNull(projection.blocker());
+	}
+
+	@Test
+	void executionRunningWithoutHeartbeatEvidenceStaysRunning() {
+		preDeliveryPipelineWithExecution(executionRunningDetail());
+		when(executionAttemptRepository.getByJob("job-1")).thenReturn(List.of());
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.RUNNING, projection.progressState(),
+			"无心跳证据 -> 不伪造 stall，保持 RUNNING");
 	}
 }

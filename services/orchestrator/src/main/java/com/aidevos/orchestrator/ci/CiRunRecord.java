@@ -20,6 +20,7 @@ public class CiRunRecord {
 	private volatile CiStatus status = CiStatus.PENDING;
 	private volatile String reportUrl = "";
 	private volatile Instant finishedAt;
+	private volatile Instant lastPolledAt;
 
 	public CiRunRecord(String ciRunId, String taskId, String pullRequestId, String provider,
 			String branch, String commitHash, Instant startedAt) {
@@ -114,6 +115,20 @@ public class CiRunRecord {
 
 	public String getPipelineId() {
 		return pipelineId;
+	}
+
+	/** RUNTIME-RELIABILITY-V1：poller 每次检查都打时间戳（External Poll 证据）。 */
+	public synchronized void markPolled() {
+		this.lastPolledAt = Instant.now();
+	}
+
+	/** 显式时间戳（恢复/测试用）。 */
+	public synchronized void markPolled(Instant time) {
+		this.lastPolledAt = time == null ? Instant.now() : time;
+	}
+
+	public Instant getLastPolledAt() {
+		return lastPolledAt;
 	}
 
 	public CiStatus getStatus() {
