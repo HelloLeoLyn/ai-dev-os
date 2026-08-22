@@ -53,24 +53,76 @@ class TaskCenterServiceTest {
 		service = new TaskCenterService(plannerService, approvalService, planRunRepository);
 	}
 
-	// ==================== READ-ONLY-TASK-ROUTING-FIX：goal 声明只读 = 硬约束 ====================
+	// ==================== MODE-ROUTING-PRIORITY-FIX：显式 mode 最高优先级 ====================
 
 	@Test
-	void readOnlyGoalOverridesExplicitReadWriteRequest() {
+	void explicitReadWriteBeatsReadOnlyGoalMentions() {
 		when(plannerService.createPlan(any()))
 			.thenReturn(PlanningResult.success("hermes", null, PLAN));
 		when(approvalService.create(any(), any())).thenReturn(
 			new PlanApprovalRequest("approval-1", "task-1", PLAN, "snap", null));
 
-		// 请求显式传 READ_WRITE，但 goal 明确声明只读（审计/禁止修改）
-		CreateTaskRequest request = new CreateTaskRequest("audit-1", "blocking point audit",
-			"只读盘点所有阻塞点，禁止修改任何代码", "hermes", null, null,
+		// 用户显式选 READ_WRITE，goal 提到 READ_ONLY（领域描述）→ 必须保持 READ_WRITE
+		CreateTaskRequest request = new CreateTaskRequest("coding-1", "fix routing",
+			"修复 READ_ONLY routing 的优先级 bug", "hermes", null, null,
 			ExecutionMode.READ_WRITE);
 
 		TaskRecord task = service.createTask(request);
 
+		assertEquals(ExecutionMode.READ_WRITE, task.getExecutionMode(),
+			"显式 READ_WRITE 不得被 goal 中的 READ_ONLY 领域词覆盖");
+	}
+
+	@Test
+	void explicitReadOnlyBeatsReadWriteGoalMentions() {
+		when(plannerService.createPlan(any()))
+			.thenReturn(PlanningResult.success("hermes", null, PLAN));
+		when(approvalService.create(any(), any())).thenReturn(
+			new PlanApprovalRequest("approval-2", "task-2", PLAN, "snap", null));
+
+		// 用户显式选 READ_ONLY，goal 提到 READ_WRITE → 必须保持 READ_ONLY
+		CreateTaskRequest request = new CreateTaskRequest("audit-1", "check",
+			"检查 READ_WRITE 模式下 coding 任务的执行路径", "hermes", null, null,
+			ExecutionMode.READ_ONLY);
+
+		TaskRecord task = service.createTask(request);
+
 		assertEquals(ExecutionMode.READ_ONLY, task.getExecutionMode(),
-			"goal 声明只读时请求的 READ_WRITE 不得生效（READ_ONLY 是硬约束）");
+			"显式 READ_ONLY 不得被 goal 中的 READ_WRITE 领域词覆盖");
+	}
+
+	@Test
+	void unspecifiedModeInfersReadOnlyForAuditGoal() {
+		when(plannerService.createPlan(any()))
+			.thenReturn(PlanningResult.success("hermes", null, PLAN));
+		when(approvalService.create(any(), any())).thenReturn(
+			new PlanApprovalRequest("approval-3", "task-3", PLAN, "snap", null));
+
+		// 未指定 mode + 明确只读 audit goal → READ_ONLY（自动推断保留）
+		CreateTaskRequest request = new CreateTaskRequest("audit-1", "blocking point audit",
+			"只读盘点所有阻塞点，禁止修改任何代码", "hermes", null, null, null);
+
+		TaskRecord task = service.createTask(request);
+
+		assertEquals(ExecutionMode.READ_ONLY, task.getExecutionMode(),
+			"未指定 mode 时只读 audit goal 应推断为 READ_ONLY");
+	}
+
+	@Test
+	void unspecifiedModeInfersReadWriteForCodingGoal() {
+		when(plannerService.createPlan(any()))
+			.thenReturn(PlanningResult.success("hermes", null, PLAN));
+		when(approvalService.create(any(), any())).thenReturn(
+			new PlanApprovalRequest("approval-4", "task-4", PLAN, "snap", null));
+
+		// 未指定 mode + coding/change goal → READ_WRITE（自动推断保留）
+		CreateTaskRequest request = new CreateTaskRequest("coding-1", "fix",
+			"修复 UserService bug 并运行测试", "hermes", null, null, null);
+
+		TaskRecord task = service.createTask(request);
+
+		assertEquals(ExecutionMode.READ_WRITE, task.getExecutionMode(),
+			"未指定 mode 时 coding goal 应推断为 READ_WRITE");
 	}
 
 	@Test

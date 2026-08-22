@@ -122,13 +122,12 @@ public class TaskCenterService {
 				.getBytes(StandardCharsets.UTF_8));
 		TaskRecord existing = repository.get(taskId);
 		if (existing != null) return existing;
-		// READ-ONLY-TASK-ROUTING-FIX：goal 明确声明只读 = 硬约束，覆盖请求参数。
-		// 禁止 AUDIT/ANALYSIS/DIAGNOSIS/INSPECTION 类目标被误建为 READ_WRITE。
-		ExecutionMode mode = request.executionMode() == null
-			? ExecutionMode.READ_WRITE : request.executionMode();
-		if (NaturalGoalClassifier.inferExecutionMode(request.goal())
-				== ExecutionMode.READ_ONLY) {
-			mode = ExecutionMode.READ_ONLY;
+		// MODE-ROUTING-PRIORITY-FIX：显式 executionMode 最高优先级，Goal 文本不得覆盖；
+		// 仅未指定（null）时才按 Goal 推断（audit/只读 → READ_ONLY，code change → READ_WRITE）。
+		ExecutionMode mode = request.executionMode();
+		if (mode == null) {
+			ExecutionMode inferred = NaturalGoalClassifier.inferExecutionMode(request.goal());
+			mode = inferred != null ? inferred : ExecutionMode.READ_WRITE;
 		}
 		TaskRecord task = new TaskRecord(taskId, request.name(), request.description(),
 			request.projectId(), request.workspaceId(), mode, sourceBacklogItemId,

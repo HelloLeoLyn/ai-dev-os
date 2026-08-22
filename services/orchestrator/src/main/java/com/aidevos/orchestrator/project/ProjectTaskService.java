@@ -81,18 +81,18 @@ public class ProjectTaskService {
 	}
 
 	/**
-	 * READ-ONLY-TASK-ROUTING-FIX：goal 明确声明只读 = 硬约束，覆盖请求参数；
-	 * 项目上下文缺省为 READ_ONLY（原有语义），code change goal 才升为 READ_WRITE。
+	 * MODE-ROUTING-PRIORITY-FIX：显式 executionMode 最高优先级（Goal 文本不得覆盖）；
+	 * 仅未指定时才按 Goal 推断；项目上下文缺省为 READ_ONLY（原有语义）。
 	 */
 	private static com.aidevos.orchestrator.taskcenter.ExecutionMode resolvedExecutionMode(
 			CreateTaskRequest request) {
+		if (request.executionMode() != null) {
+			return request.executionMode();
+		}
 		com.aidevos.orchestrator.taskcenter.ExecutionMode inferred = com.aidevos.orchestrator.planner.NaturalGoalClassifier
 			.inferExecutionMode(request.goal());
-		if (inferred == com.aidevos.orchestrator.taskcenter.ExecutionMode.READ_ONLY) {
-			return com.aidevos.orchestrator.taskcenter.ExecutionMode.READ_ONLY;
-		}
-		return request.executionMode() == null
-			? com.aidevos.orchestrator.taskcenter.ExecutionMode.READ_ONLY
-			: request.executionMode();
+		return inferred != null
+			? inferred
+			: com.aidevos.orchestrator.taskcenter.ExecutionMode.READ_ONLY;
 	}
 }

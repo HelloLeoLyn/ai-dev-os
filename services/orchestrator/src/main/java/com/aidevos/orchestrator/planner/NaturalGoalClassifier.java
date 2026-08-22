@@ -122,17 +122,18 @@ public final class NaturalGoalClassifier {
 	 * 任何代码”）也必须按只读处理，不得升级为 READ_WRITE。
 	 */
 	private static boolean isReadOnly(String text) {
+		// MODE-ROUTING-PRIORITY-FIX：read-only/readonly/read only 与通用词
+		// （检查/审查/扫描——coding 目标也常用）属领域描述，不得单独决定当前任务 mode；
+		// 只保留明确只读声明/任务类型强信号。
 		return contains(text, "只读") || contains(text, "盘点") || contains(text, "审计")
-			|| contains(text, "诊断") || contains(text, "巡检") || contains(text, "检查")
-			|| contains(text, "审查") || contains(text, "扫描")
+			|| contains(text, "诊断") || contains(text, "巡检")
 			|| contains(text, "禁止修改") || contains(text, "不得修改")
 			|| contains(text, "不要修改") || contains(text, "不改代码")
 			|| contains(text, "禁止改动") || contains(text, "禁止写")
-			|| contains(text, "audit") || contains(text, "read-only")
-			|| contains(text, "readonly") || contains(text, "read only")
-			|| contains(text, "diagnos") || contains(text, "inspect")
-			|| contains(text, "analysis") || contains(text, "do not modify")
-			|| contains(text, "no code change") || contains(text, "no changes");
+			|| contains(text, "audit") || contains(text, "diagnos")
+			|| contains(text, "inspect") || contains(text, "analysis")
+			|| contains(text, "do not modify") || contains(text, "no code change")
+			|| contains(text, "no changes");
 	}
 
 	private static boolean isCodeChange(String text) {

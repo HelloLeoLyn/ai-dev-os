@@ -81,4 +81,18 @@ class NaturalGoalClassifierTest {
 			.anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.AI),
 			"只读目标需要 AI 分析步骤");
 	}
+
+	/** 5. READ_ONLY/READ_WRITE 领域词不得单独决定 mode（MODE-ROUTING-PRIORITY-FIX） */
+	@Test
+	void readOnlyMentionIsDomainDescriptionNotModeDecision() {
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("修复 READ_ONLY routing 的优先级 bug"),
+			"修复类 goal 中的 READ_ONLY 是领域描述，不得推断为 READ_ONLY");
+		assertEquals(null,
+			NaturalGoalClassifier.inferExecutionMode("检查 READ_ONLY routing 的任务"),
+			"无强只读信号也无 code 信号 → 不推断（交给显式/默认决策）");
+		assertEquals(null,
+			NaturalGoalClassifier.inferExecutionMode("READ_ONLY task 的完成语义是什么"),
+			"裸 READ_ONLY 字样不决定 mode");
+	}
 }
