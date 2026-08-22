@@ -94,6 +94,14 @@ public class DeliveryPipelineService {
 		this.recoveryCoordinator = value;
 	}
 
+	private volatile com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService executionWorkspaceService;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	public void setExecutionWorkspaceService(
+			com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService value) {
+		this.executionWorkspaceService = value;
+	}
+
 	public DeliveryPipeline get(String taskId) {
 		return taskId == null ? null : repository.get(taskId);
 	}
@@ -127,6 +135,79 @@ public class DeliveryPipelineService {
 		}
 		pipeline.resumeFromFailure();
 		repository.save(pipeline);
+		return advance(taskId);
+	}
+
+	/**
+	 * V1-D：Validation retry 正式 authority（RETRY_VALIDATION 的唯一安全入口）。
+	 *
+	 * 前置（§八）：pipeline FAILED + 已绑定 FAILED/ERROR/BLOCKED validation run +
+	 * Change APPROVED + workspace 合法（COMPLETED/PROMOTED）。
+	 *
+	 * 执行：解绑旧失败 run（aggregate 正式方法，非 field hack）-> advance()
+	 * -> VALIDATING authority 复用 SUCCESS run 或 startDelivery 新 run -> bind 新 run
+	 * -> 成功后继续 Quality Gate。
+	 *
+	 * 保证：Coding/Review/Promotion/Change approval 不重跑；已有 SUCCESS validation
+	 * 不重复跑（findReusableDeliveryRun）；旧 run A 保留历史不删除。
+	 */
+	public synchronized DeliveryPipeline retryValidation(String taskId) {
+		if (taskId == null || taskId.isBlank()) {
+			throw new IllegalArgumentException("taskId is required");
+		}
+		DeliveryPipeline pipeline = repository.get(taskId);
+		if (pipeline == null) {
+			throw new IllegalStateException("No delivery pipeline to retry validation for task: "
+				+ taskId);
+		}
+		if (pipeline.getStatus() != DeliveryStatus.FAILED) {
+			throw new IllegalStateException(
+				"Only a FAILED delivery pipeline can retry validation (current: "
+					+ pipeline.getStatus() + ")");
+		}
+		if (!notBlank(pipeline.getValidationRunId())) {
+			throw new IllegalStateException(
+				"No validation run binding; delivery did not fail at validation");
+		}
+		ValidationRun bound = validationService.get(pipeline.getValidationRunId());
+		if (bound == null || (bound.getStatus() != ValidationStatus.FAILED
+				&& bound.getStatus() != ValidationStatus.ERROR
+				&& bound.getStatus() != ValidationStatus.BLOCKED)) {
+			throw new IllegalStateException(
+				"Bound validation run is not failed; nothing to retry (status="
+					+ (bound == null ? "null" : bound.getStatus()) + ")");
+		}
+		if (!notBlank(pipeline.getChangeSetId())) {
+			throw new IllegalStateException("No change binding; cannot retry validation");
+		}
+		ChangeSet change = changeService.getChange(pipeline.getChangeSetId()).orElse(null);
+		if (change == null || change.getStatus() != ChangeStatus.APPROVED) {
+			throw new IllegalStateException(
+				"Change must be APPROVED before validation retry (current="
+					+ (change == null ? "null" : change.getStatus()) + ")");
+		}
+		if (executionWorkspaceService != null) {
+			com.aidevos.orchestrator.execution.workspace.ExecutionWorkspace workspace =
+				executionWorkspaceService.findByTaskId(taskId);
+			if (workspace == null
+					|| !workspace.getId().equals(pipeline.getExecutionWorkspaceId())
+					|| (workspace.getStatus()
+							!= com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceStatus.COMPLETED
+						&& workspace.getStatus()
+							!= com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceStatus.PROMOTED)) {
+				throw new IllegalStateException(
+					"Execution workspace is not valid for validation retry");
+			}
+		}
+		pipeline.unbindFailedValidationRun();
+		// 与 resumeFromFailure 相同模式：先翻回 RUNNING，advance() 才能通过 reconcile 继续
+		pipeline.resumeFromFailure();
+		repository.save(pipeline);
+		auditService.deliveryEvent(EventType.DELIVERY_STAGE_STARTED, taskId,
+			DeliveryStage.VALIDATING.name(), DeliveryStatus.FAILED.name(),
+			DeliveryStatus.RUNNING.name(),
+			"Validation retry: failed run unbound, new run will be produced", Map.of(
+				"unboundRunId", bound.getValidationRunId(), "taskId", taskId));
 		return advance(taskId);
 	}
 

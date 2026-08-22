@@ -2,25 +2,32 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 
 const source = readFileSync(new URL('./TaskExecutionView.vue', import.meta.url), 'utf8')
+const recoveryView = readFileSync(
+  new URL('../services/recoveryView.ts', import.meta.url), 'utf8',
+)
 
-describe('commit state recovery UX', () => {
-  it('A: PENDING commits show Recover Commit State only', () => {
-    expect(source).toContain("v-if=\"commit.status === 'PENDING' || (commit.status === 'SUCCESS' && !hasUsableApproval(commit.commitId))\"")
-    expect(source).toContain("@click=\"recoverCommitState(commit)\"")
-    expect(source).toContain("Recover Commit State")
-    expect(source).toContain("function hasUsableApproval(commitId: string): boolean")
-    expect(source).toContain("item.status === 'PENDING' || item.status === 'APPROVED'")
+/**
+ * Commit 恢复 UX（UI-V1 更新版）：
+ * RETRY_COMMIT 后端无安全 authority（implemented=false）→ UI 不再提供直接 commit 恢复入口；
+ * 恢复动作统一由 Workflow Control Center 按 projection 提供（Dispatcher 路由）。
+ */
+describe('commit state recovery UX (UI-V1)', () => {
+  it('A: commit 展示为只读，不再提供 Recover Commit State 直接入口', () => {
+    expect(source).not.toContain('Recover Commit State')
+    expect(source).not.toContain('recoverCommitState(commit)')
+    expect(source).not.toContain('recoverCommit(taskId, commit.commitId)')
   })
 
-  it('B: recover calls the backend endpoint and refreshes state + timeline', () => {
-    expect(source).toContain("await recoverCommit(taskId, commit.commitId)")
-    expect(source).toContain("await loadExecutionState()\n    await taskTimeline.load(taskId)")
+  it('B: 恢复动作只经 Dispatcher（executeRecoveryAction），不直接调 commit API', () => {
+    expect(source).toContain('executeRecoveryAction')
+    expect(source).toContain('recovery-actions')
   })
 
-  it('C: recover is manual, never automatic on mount', () => {
+  it('C: 无自动恢复——onMounted 只加载状态 + 启动 projection poll', () => {
     const lifecycleSection = source.slice(source.indexOf('onMounted(async'),
       source.indexOf('</script>'))
-    expect(lifecycleSection).not.toContain('recoverCommitState(')
-    expect(source).toContain('async function recoverCommitState(commit: CommitRecord): Promise<void>')
+    expect(lifecycleSection).not.toContain('recoverCommit')
+    expect(lifecycleSection).not.toContain('commitChange')
+    expect(lifecycleSection).toContain('loadProjection(true)')
   })
 })

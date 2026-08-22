@@ -167,6 +167,23 @@ public final class DeliveryPipeline {
 		this.updatedAt = Instant.now();
 	}
 
+	/**
+	 * V1-D：仅用于 Validation retry 的最小领域方法——解除 FAILED validation run 绑定。
+	 * 只允许 status=FAILED 且已绑定 validationRunId 时调用；不开放任意 binding rewrite。
+	 * 旧 run 记录保留在 ValidationRun 存储（历史证据），此处只解除 pipeline 引用。
+	 */
+	public synchronized void unbindFailedValidationRun() {
+		if (this.status != DeliveryStatus.FAILED) {
+			throw new IllegalStateException(
+				"Only a FAILED delivery pipeline can unbind its failed validation run");
+		}
+		if (this.validationRunId == null || this.validationRunId.isBlank()) {
+			throw new IllegalStateException("No validation run binding to unbind");
+		}
+		this.validationRunId = "";
+		this.updatedAt = Instant.now();
+	}
+
 	public synchronized void markFailed(DeliveryFailureClass failureClass, String reason) {
 		if (this.status == DeliveryStatus.COMPLETE) {
 			throw new IllegalStateException("A completed delivery pipeline cannot fail");

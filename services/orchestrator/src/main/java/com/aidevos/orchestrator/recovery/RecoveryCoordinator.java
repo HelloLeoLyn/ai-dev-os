@@ -128,6 +128,44 @@ public class RecoveryCoordinator {
 		}
 	}
 
+	/**
+	 * V1-C：显式人工 recovery（RecoveryActionDispatcher 唯一入口）。
+	 *
+	 * 与 evaluate() 的差异：跳过 automaticAllowed / backoff 门控（用户明确选择执行），
+	 * 但保留：诊断要求（无活动失败 -> 不执行）、RecoveryAttempt 记录（budget 不重启重置）、
+	 * hasRunning 并发保护（不创建两条并行 recovery）、audit（RECOVERY_* 事件复用）。
+	 *
+	 * @return 已记录的 RecoveryAttempt；null = 无活动失败或已有并发 recovery 进行中
+	 */
+	public RecoveryAttempt executeExplicit(String taskId, RecoveryAction action) {
+		if (taskId == null || taskId.isBlank()) {
+			throw new IllegalArgumentException("taskId is required");
+		}
+		FailureDiagnosis diagnosis = diagnosisService.diagnose(taskId);
+		if (diagnosis == null) {
+			auditService.taskEvent(EventType.RECOVERY_HUMAN_REQUIRED, taskId, null, null,
+				"Explicit recovery skipped: no active failure diagnosis",
+				Map.of("action", action.name(), "explicit", true));
+			return null;
+		}
+		// 递归/并发保护：同一 fingerprint+action 已有进行中的 recovery → 不重复执行
+		if (attempts.hasRunning(taskId, diagnosis.fingerprint(), action)) {
+			auditService.taskEvent(EventType.RECOVERY_HUMAN_REQUIRED, taskId, null, null,
+				"Explicit recovery skipped: another recovery is already running",
+				Map.of("action", action.name(), "fingerprint", diagnosis.fingerprint(),
+					"explicit", true));
+			return null;
+		}
+		int used = usedAutomaticAttempts(taskId, diagnosis.fingerprint(), action);
+		int maxAttempts = Math.max(1, policy.entryFor(diagnosis).maxAttempts());
+		RecoveryDecision decision = new RecoveryDecision(taskId, diagnosis.fingerprint(),
+			diagnosis.source(), diagnosis.stage(), diagnosis.errorCode(),
+			diagnosis.category() == null ? "" : diagnosis.category().name(),
+			action, true, "Explicit user recovery action", used, maxAttempts, 0,
+			"USER_EXPLICIT", Instant.now());
+		return execute(taskId, decision);
+	}
+
 	// ==================== Evaluate / Execute ====================
 
 	/**
@@ -260,16 +298,23 @@ public class RecoveryCoordinator {
 				"No delivery authority available; manual retry required");
 		}
 		try {
-			// FAILED pipeline 先走正式恢复入口（resumeFromFailure），否则 reconcile 短路永远无法自恢复
-			DeliveryPipeline current = deliveryPipelineService.get(taskId);
-			if (current != null && current.getStatus() == DeliveryStatus.FAILED) {
-				current.resumeFromFailure();
+			// V1-C：统一走正式恢复入口（resumeFromFailure + advance）。
+			// 对 FAILED pipeline：resume -> reconcile -> PUSHING authority ->
+			// CONSUMED 审批自动换新（requestApproval）-> WAITING_REMOTE_PUSH_APPROVAL，
+			// 不直接 git push、不绕过审批（SELF-HOSTING-GATE-BLOCKER-04/05 语义）。
+			DeliveryPipeline pipeline;
+			try {
+				pipeline = deliveryPipelineService.resumeFromFailure(taskId);
 			}
-			DeliveryPipeline pipeline = deliveryPipelineService.advance(taskId);
+			catch (IllegalStateException notFailed) {
+				// 非 FAILED pipeline（自动恢复时序竞态）：退回幂等 advance（不重复已成功阶段）
+				pipeline = deliveryPipelineService.advance(taskId);
+			}
 			boolean success = pipeline != null
 				&& pipeline.getStatus() != DeliveryStatus.FAILED;
 			return new Outcome(success, taskId,
-				success ? "Delivery advanced (stage=" + (pipeline == null ? "?" : pipeline.getCurrentStage()) + ")"
+				success ? "Delivery resumed (stage="
+					+ (pipeline == null ? "?" : pipeline.getCurrentStage()) + ")"
 					: "Delivery retry failed: " + (pipeline == null ? "null pipeline"
 						: pipeline.getFailureReason()));
 		}
@@ -280,22 +325,23 @@ public class RecoveryCoordinator {
 	}
 
 	private Outcome retryValidation(String taskId) {
-		if (validationService == null || changeService == null) {
+		if (deliveryPipelineService == null) {
 			return new Outcome(false, null,
-				"No validation authority available; manual retry required");
+				"No delivery authority available; manual retry required");
 		}
 		try {
-			ChangeSet change = latestChange(taskId);
-			if (change == null) {
-				return new Outcome(false, null,
-					"No change set found for validation retry");
-			}
-			ValidationRun run = validationService.startDelivery(change.getChangeId());
-			boolean success = run.getStatus() == ValidationStatus.SUCCESS;
-			return new Outcome(success, run.getValidationRunId(),
-				success ? "Validation retry succeeded"
-					: "Validation retry failed: " + (run.getSummary() == null ? ""
-						: run.getSummary()));
+			// V1-D：唯一安全入口 = DeliveryPipelineService.retryValidation
+			// （解绑 FAILED run -> 新 run -> rebind -> advance；不复制 validation 逻辑）
+			DeliveryPipeline pipeline = deliveryPipelineService.retryValidation(taskId);
+			boolean success = pipeline != null
+				&& pipeline.getStatus() != DeliveryStatus.FAILED;
+			return new Outcome(success,
+				pipeline == null ? null : pipeline.getValidationRunId(),
+				success ? "Validation retry succeeded (run="
+					+ (pipeline == null ? "?" : pipeline.getValidationRunId())
+					+ ", stage=" + (pipeline == null ? "?" : pipeline.getCurrentStage()) + ")"
+					: "Validation retry failed: " + (pipeline == null ? "null pipeline"
+						: pipeline.getFailureReason()));
 		}
 		catch (RuntimeException exception) {
 			return new Outcome(false, null,
