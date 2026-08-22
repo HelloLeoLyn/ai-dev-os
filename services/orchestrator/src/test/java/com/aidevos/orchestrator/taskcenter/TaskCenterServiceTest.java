@@ -53,6 +53,43 @@ class TaskCenterServiceTest {
 		service = new TaskCenterService(plannerService, approvalService, planRunRepository);
 	}
 
+	// ==================== READ-ONLY-TASK-ROUTING-FIX：goal 声明只读 = 硬约束 ====================
+
+	@Test
+	void readOnlyGoalOverridesExplicitReadWriteRequest() {
+		when(plannerService.createPlan(any()))
+			.thenReturn(PlanningResult.success("hermes", null, PLAN));
+		when(approvalService.create(any(), any())).thenReturn(
+			new PlanApprovalRequest("approval-1", "task-1", PLAN, "snap", null));
+
+		// 请求显式传 READ_WRITE，但 goal 明确声明只读（审计/禁止修改）
+		CreateTaskRequest request = new CreateTaskRequest("audit-1", "blocking point audit",
+			"只读盘点所有阻塞点，禁止修改任何代码", "hermes", null, null,
+			ExecutionMode.READ_WRITE);
+
+		TaskRecord task = service.createTask(request);
+
+		assertEquals(ExecutionMode.READ_ONLY, task.getExecutionMode(),
+			"goal 声明只读时请求的 READ_WRITE 不得生效（READ_ONLY 是硬约束）");
+	}
+
+	@Test
+	void codeGoalKeepsReadWriteWhenNoReadOnlyDeclaration() {
+		when(plannerService.createPlan(any()))
+			.thenReturn(PlanningResult.success("hermes", null, PLAN));
+		when(approvalService.create(any(), any())).thenReturn(
+			new PlanApprovalRequest("approval-2", "task-2", PLAN, "snap", null));
+
+		CreateTaskRequest request = new CreateTaskRequest("coding-1", "fix",
+			"修复 UserService bug 并运行测试", "hermes", null, null,
+			ExecutionMode.READ_WRITE);
+
+		TaskRecord task = service.createTask(request);
+
+		assertEquals(ExecutionMode.READ_WRITE, task.getExecutionMode(),
+			"coding goal + 请求 READ_WRITE 保持不变");
+	}
+
 	@Test
 	void shouldCreateTaskAndMoveToPlanning() {
 		when(plannerService.createPlan(any()))

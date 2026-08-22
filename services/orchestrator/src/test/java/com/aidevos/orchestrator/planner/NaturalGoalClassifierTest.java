@@ -1,5 +1,6 @@
 package com.aidevos.orchestrator.planner;
 
+import com.aidevos.orchestrator.taskcenter.ExecutionMode;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -38,5 +39,46 @@ class NaturalGoalClassifierTest {
 		assertTrue(NaturalGoalClassifier.extractTestTarget("请提交 COMMIT 修改").isEmpty());
 		assertTrue(NaturalGoalClassifier.extractTestTarget("增加一个 API 接口").isEmpty());
 		assertTrue(NaturalGoalClassifier.extractTestTarget("在 services/orchestrator 中").isEmpty());
+	}
+
+	// ==================== READ-ONLY-TASK-ROUTING-FIX：goal→mode 推断 ====================
+
+	/** 1. 明确只读目标（audit/盘点/禁止修改）→ READ_ONLY，即使文本含“修改”字样 */
+	@Test
+	void explicitReadOnlyGoalInfersReadOnlyMode() {
+		assertEquals(ExecutionMode.READ_ONLY,
+			NaturalGoalClassifier.inferExecutionMode(
+				"RUNTIME-BLOCKING-POINT-AUDIT：只读盘点阻塞点，禁止修改任何代码"));
+		assertEquals(ExecutionMode.READ_ONLY,
+			NaturalGoalClassifier.inferExecutionMode(
+				"Read-only audit of all long-blocking points; do not modify any code"));
+		assertEquals(ExecutionMode.READ_ONLY,
+			NaturalGoalClassifier.inferExecutionMode("诊断 CI polling 可靠性，不得修改代码"));
+	}
+
+	/** 2. code change 目标 → READ_WRITE（行为不变） */
+	@Test
+	void codeChangeGoalInfersReadWriteMode() {
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("修复 UserService 中的 bug 并编译"));
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("implement the migration"));
+	}
+
+	/** 3. 中性目标 → null（调用方按默认策略决策） */
+	@Test
+	void neutralGoalInfersNullMode() {
+		assertEquals(null, NaturalGoalClassifier.inferExecutionMode("了解系统架构"));
+		assertEquals(null, NaturalGoalClassifier.inferExecutionMode(null));
+	}
+
+	/** 4. 只读目标仍产出 AI 执行 intent（分析/盘点需要执行），但不因“修改”字样被当 code change */
+	@Test
+	void readOnlyGoalKeepsAiIntentButNeverCodeChangeSemantics() {
+		var intents = NaturalGoalClassifier.classify(
+			"只读盘点所有阻塞点，禁止修改任何代码");
+		assertTrue(intents.stream()
+			.anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.AI),
+			"只读目标需要 AI 分析步骤");
 	}
 }

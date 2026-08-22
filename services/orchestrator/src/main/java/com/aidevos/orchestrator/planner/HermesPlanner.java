@@ -77,6 +77,10 @@ public class HermesPlanner implements Planner {
 			List<NaturalGoalClassifier.StepIntent> intents) {
 		Map<String, Object> input = request.structuredInput();
 		String workspace = text(input, "workspace", null);
+		// READ-ONLY-TASK-ROUTING-FIX：naturalPlan 必须感知 executionMode。
+		// READ_ONLY 目标的 AI step 不要求 workspace change、不产出 code artifacts，
+		// 结果以 Analysis/Artifact/Report 完成（与单步只读分支同语义）。
+		boolean readWrite = "READ_WRITE".equals(request.metadata().get("executionMode"));
 		AgentAssignment coder = new AgentAssignment("coder", List.of("coding", "git"), List.of());
 		Map<String, Object> toolParameters = new LinkedHashMap<>();
 		if (workspace != null && !workspace.isBlank()) {
@@ -100,11 +104,19 @@ public class HermesPlanner implements Planner {
 				continue;
 			}
 			PlanStep step = switch (intent.kind()) {
-				case AI -> new PlanStep(id, "Modify code", request.goal(),
-					StepStatus.PLANNED, coder, Map.of("sandbox", "workspace-write"),
-					List.of(), null, null, Map.of(), coderExpectedArtifacts(),
-					RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, true,
-					StepExecutionType.AI_STEP);
+				case AI -> {
+					Map<String, Object> aiParameters = readWrite
+						? Map.of("sandbox", "workspace-write")
+						: Map.of();
+					List<ExpectedArtifact> aiArtifacts = readWrite ? coderExpectedArtifacts()
+						: List.of(new ExpectedArtifact("result", "result", "application/json",
+							true, 1));
+					yield new PlanStep(id, "Modify code", request.goal(),
+						StepStatus.PLANNED, coder, aiParameters,
+						List.of(), null, null, Map.of(), aiArtifacts,
+						RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, readWrite,
+						StepExecutionType.AI_STEP);
+				}
 				case TOOL -> {
 					Map<String, Object> toolArgs = new LinkedHashMap<>();
 					toolArgs.put("command", intent.command());

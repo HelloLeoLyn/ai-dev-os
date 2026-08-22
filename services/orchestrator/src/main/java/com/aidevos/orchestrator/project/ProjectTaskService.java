@@ -74,11 +74,25 @@ public class ProjectTaskService {
 		}
 		CreateTaskRequest validated = new CreateTaskRequest(request.name(), request.description(),
 			request.goal(), request.plannerName(), normalizedProjectId, workspace.getWorkspaceId(),
-			request.executionMode() == null
-				? com.aidevos.orchestrator.taskcenter.ExecutionMode.READ_ONLY
-				: request.executionMode(), request.requestedModelId());
+			resolvedExecutionMode(request), request.requestedModelId());
 		return sourceBacklogItemId == null
 			? taskCenterService.createTask(validated, workspace.getPath())
 			: taskCenterService.createTask(validated, workspace.getPath(), sourceBacklogItemId);
+	}
+
+	/**
+	 * READ-ONLY-TASK-ROUTING-FIX：goal 明确声明只读 = 硬约束，覆盖请求参数；
+	 * 项目上下文缺省为 READ_ONLY（原有语义），code change goal 才升为 READ_WRITE。
+	 */
+	private static com.aidevos.orchestrator.taskcenter.ExecutionMode resolvedExecutionMode(
+			CreateTaskRequest request) {
+		com.aidevos.orchestrator.taskcenter.ExecutionMode inferred = com.aidevos.orchestrator.planner.NaturalGoalClassifier
+			.inferExecutionMode(request.goal());
+		if (inferred == com.aidevos.orchestrator.taskcenter.ExecutionMode.READ_ONLY) {
+			return com.aidevos.orchestrator.taskcenter.ExecutionMode.READ_ONLY;
+		}
+		return request.executionMode() == null
+			? com.aidevos.orchestrator.taskcenter.ExecutionMode.READ_ONLY
+			: request.executionMode();
 	}
 }

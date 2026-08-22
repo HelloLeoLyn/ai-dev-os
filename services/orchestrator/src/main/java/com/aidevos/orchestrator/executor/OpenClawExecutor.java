@@ -12,6 +12,7 @@ import com.aidevos.orchestrator.openclaw.model.OpenClawTaskRequest;
 import com.aidevos.orchestrator.openclaw.model.OpenClawTaskResult;
 import com.aidevos.orchestrator.openclaw.service.OpenClawTaskService;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -30,6 +31,7 @@ public class OpenClawExecutor implements AgentExecutor {
 			Duration.ofMinutes(30));
 	}
 
+	@Autowired
 	public OpenClawExecutor(OpenClawTaskService taskService,
 			BrowserTaskPromptBuilder browserTaskPromptBuilder,
 			BrowserResultMapper browserResultMapper,

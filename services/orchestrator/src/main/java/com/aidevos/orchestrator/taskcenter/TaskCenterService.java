@@ -14,6 +14,7 @@ import com.aidevos.orchestrator.approval.ApprovalStatus;
 import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.audit.EventType;
 import com.aidevos.orchestrator.modelrouter.TaskType;
+import com.aidevos.orchestrator.planner.NaturalGoalClassifier;
 import com.aidevos.orchestrator.plan.approval.PlanApprovalRequest;
 import com.aidevos.orchestrator.plan.approval.PlanApprovalService;
 import com.aidevos.orchestrator.plan.run.PlanRun;
@@ -121,8 +122,16 @@ public class TaskCenterService {
 				.getBytes(StandardCharsets.UTF_8));
 		TaskRecord existing = repository.get(taskId);
 		if (existing != null) return existing;
+		// READ-ONLY-TASK-ROUTING-FIX：goal 明确声明只读 = 硬约束，覆盖请求参数。
+		// 禁止 AUDIT/ANALYSIS/DIAGNOSIS/INSPECTION 类目标被误建为 READ_WRITE。
+		ExecutionMode mode = request.executionMode() == null
+			? ExecutionMode.READ_WRITE : request.executionMode();
+		if (NaturalGoalClassifier.inferExecutionMode(request.goal())
+				== ExecutionMode.READ_ONLY) {
+			mode = ExecutionMode.READ_ONLY;
+		}
 		TaskRecord task = new TaskRecord(taskId, request.name(), request.description(),
-			request.projectId(), request.workspaceId(), request.executionMode(), sourceBacklogItemId,
+			request.projectId(), request.workspaceId(), mode, sourceBacklogItemId,
 			request.requestedModelId());
 		repository.save(task);
 		auditService.taskSubmitted(taskId,

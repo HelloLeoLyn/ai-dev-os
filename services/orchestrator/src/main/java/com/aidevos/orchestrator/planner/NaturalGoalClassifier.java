@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import com.aidevos.orchestrator.taskcenter.ExecutionMode;
+
 /**
  * Rule-based classification of a natural language goal into deterministic
  * step intents. No NLP framework: simple, stable, explainable keyword rules.
@@ -72,7 +74,9 @@ public final class NaturalGoalClassifier {
 		}
 		String text = goal.toLowerCase();
 		List<StepIntent> intents = new ArrayList<>();
-		if (isCodeChange(text)) {
+		// READ-ONLY-TASK-ROUTING-FIX：明确只读目标同样需要 AI 执行步骤（分析/盘点），
+		// 但绝不因文本含“修改”字样（如“禁止修改任何代码”）被当成 code change。
+		if (isReadOnly(text) || isCodeChange(text)) {
 			intents.add(new StepIntent(Kind.AI, null, null));
 		}
 		List<Matched> matches = new ArrayList<>();
@@ -91,6 +95,44 @@ public final class NaturalGoalClassifier {
 			}
 		}
 		return intents;
+	}
+
+	/**
+	 * 从自然语言 goal 推断执行模式（READ-ONLY-TASK-ROUTING-FIX）。
+	 * 明确声明只读语义（审计/盘点/诊断/巡检/检查/禁止修改等）→ READ_ONLY；
+	 * code change 语义 → READ_WRITE；无法确定 → null（由调用方按默认策略决策）。
+	 */
+	public static ExecutionMode inferExecutionMode(String goal) {
+		if (goal == null || goal.isBlank()) {
+			return null;
+		}
+		String text = goal.toLowerCase();
+		if (isReadOnly(text)) {
+			return ExecutionMode.READ_ONLY;
+		}
+		if (isCodeChange(text)) {
+			return ExecutionMode.READ_WRITE;
+		}
+		return null;
+	}
+
+	/**
+	 * 明确只读目标信号：AUDIT / ANALYSIS / DIAGNOSIS / INSPECTION 类目标与
+	 * “只读/禁止修改”声明。只读是硬约束——即使文本同时含“修改”（如“禁止修改
+	 * 任何代码”）也必须按只读处理，不得升级为 READ_WRITE。
+	 */
+	private static boolean isReadOnly(String text) {
+		return contains(text, "只读") || contains(text, "盘点") || contains(text, "审计")
+			|| contains(text, "诊断") || contains(text, "巡检") || contains(text, "检查")
+			|| contains(text, "审查") || contains(text, "扫描")
+			|| contains(text, "禁止修改") || contains(text, "不得修改")
+			|| contains(text, "不要修改") || contains(text, "不改代码")
+			|| contains(text, "禁止改动") || contains(text, "禁止写")
+			|| contains(text, "audit") || contains(text, "read-only")
+			|| contains(text, "readonly") || contains(text, "read only")
+			|| contains(text, "diagnos") || contains(text, "inspect")
+			|| contains(text, "analysis") || contains(text, "do not modify")
+			|| contains(text, "no code change") || contains(text, "no changes");
 	}
 
 	private static boolean isCodeChange(String text) {

@@ -101,7 +101,7 @@ class HermesMultiStepPlannerTest {
 	@Test
 	void toolchainPlanClassifiesFixCompileAndTestSteps() {
 		PlanningRequest request = new PlanningRequest("user-fix",
-			"修改 UserService 中的一个 bug，然后编译并运行对应测试。", HermesPlanner.NAME,
+			"修改 UserService 中的一个 bug，然后编译并运行 UserServiceTest。", HermesPlanner.NAME,
 			null, "prompt-v1",
 			Map.of("toolPlan", true, "workspace", "/tmp/user-service", "module", "user-service"),
 			snapshot(), Map.of());
