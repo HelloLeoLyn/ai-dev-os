@@ -228,7 +228,17 @@ public class DeliveryPipelineService {
 			repository.save(pipeline);
 		}
 		if (pipeline == null) {
+			// CLOSED-LOOP-FIX-V1：不允许创建空 changeSetId pipeline。
+			// 仅当存在 APPROVED/COMMITTED ChangeSet 时才创建并绑定真实 changeSetId；
+			// 无合格 ChangeSet 时 fail-closed 不创建（返回 null），避免 CHANGE_READY 半启动态。
+			ChangeSet change = latestChange(taskId);
+			if (change == null || (change.getStatus() != ChangeStatus.APPROVED
+					&& change.getStatus() != ChangeStatus.COMMITTED)) {
+				return null;
+			}
 			pipeline = new DeliveryPipeline(taskId, Instant.now());
+			pipeline.bindChangeSet(change.getChangeId());
+			pipeline.bindExecutionWorkspace(change.getWorkspaceId());
 			repository.save(pipeline);
 			auditService.deliveryEvent(EventType.DELIVERY_PIPELINE_STARTED, taskId,
 				DeliveryStage.CHANGE_READY.name(), null, DeliveryStatus.RUNNING.name(),

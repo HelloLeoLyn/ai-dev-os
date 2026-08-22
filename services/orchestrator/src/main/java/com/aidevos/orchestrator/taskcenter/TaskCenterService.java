@@ -29,6 +29,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import com.aidevos.orchestrator.analysis.AnalysisProjectionCoordinator;
 import com.aidevos.orchestrator.change.ExecutionCompletionHandoffService;
+import com.aidevos.orchestrator.delivery.DeliveryPipeline;
+import com.aidevos.orchestrator.delivery.DeliveryPipelineService;
+import com.aidevos.orchestrator.delivery.DeliveryStatus;
+import com.aidevos.orchestrator.plan.PlanStep;
 
 /**
  * Unified task entry point: User Request -> Task -> Plan -> Approval ->
@@ -50,10 +54,16 @@ public class TaskCenterService {
 	private AgentCoordinatorService agentCoordinatorService;
 	private AnalysisProjectionCoordinator analysisProjectionCoordinator;
 	private ExecutionCompletionHandoffService completionHandoff;
+	private DeliveryPipelineService deliveryPipelineService;
 
 	@Autowired(required = false)
 	public void setCompletionHandoff(@Lazy ExecutionCompletionHandoffService service) {
 		this.completionHandoff = service;
+	}
+
+	@Autowired(required = false)
+	public void setDeliveryPipelineService(@Lazy DeliveryPipelineService service) {
+		this.deliveryPipelineService = service;
 	}
 
 	public TaskCenterService(PlannerService plannerService,
@@ -417,8 +427,19 @@ public class TaskCenterService {
 			return;
 		}
 		task.setPlanRunId(runId);
+		// CLOSED-LOOP-FIX-V1：Task SUCCESS 语义与 ExecutionMode 解耦。
+		// READ_ONLY：Execution/Result 完成 → Task SUCCESS（保持原语义）。
+		// READ_WRITE + requiresWorkspaceChange：PlanRun SUCCESS 不得直接 Task SUCCESS，
+		// 必须等 DeliveryPipeline COMPLETE（Delivery FAILED 时也不得假 SUCCESS，交 Recovery）。
 		switch (run.getStatus()) {
-			case SUCCESS -> task.markSuccess();
+			case SUCCESS -> {
+				if (isDeliveryBoundReadWrite(task, run)) {
+					applyDeliveryBoundSuccess(task, run);
+				}
+				else {
+					task.markSuccess();
+				}
+			}
 			case FAILED, REPLAN_REQUIRED -> task.markFailed(run.getError());
 			case RUNNING, WAITING_APPROVAL -> task.markRunning();
 			default -> {
@@ -427,14 +448,55 @@ public class TaskCenterService {
 		}
 		if (before != task.getStatus() || !java.util.Objects.equals(beforeRunId, task.getPlanRunId())) {
 			repository.save(task);
-			if (before != TaskStatus.SUCCESS && task.getStatus() == TaskStatus.SUCCESS
-					&& analysisProjectionCoordinator != null) {
+			boolean nowSuccess = before != TaskStatus.SUCCESS && task.getStatus() == TaskStatus.SUCCESS;
+			if (nowSuccess && analysisProjectionCoordinator != null) {
 				analysisProjectionCoordinator.schedule(task.getTaskId());
 			}
-			if (before != TaskStatus.SUCCESS && task.getStatus() == TaskStatus.SUCCESS
-					&& completionHandoff != null) {
+			// CLOSED-LOOP-FIX-V1：ChangeSet 生成不再依赖 task 已 SUCCESS——
+			// READ_WRITE run SUCCESS（含 delivery-bound）也应触发 handoff，否则 Task 不提前
+			// SUCCESS 时 ChangeSet 永不生成（原连锁矛盾）。
+			boolean runSucceeded = run.getStatus() == PlanRunStatus.SUCCESS;
+			boolean deliveryBound = isDeliveryBoundReadWrite(task, run);
+			if (completionHandoff != null
+					&& task.getExecutionMode() == ExecutionMode.READ_WRITE
+					&& runSucceeded
+					&& (nowSuccess || deliveryBound)) {
 				completionHandoff.project(task.getTaskId(), runId);
 			}
+		}
+	}
+
+	/**
+	 * CLOSED-LOOP-FIX-V1：READ_WRITE 且 Plan 含 requiresWorkspaceChange step 的任务
+	 * 绑定 Delivery 链——PlanRun SUCCESS 不直接等于 Task SUCCESS。
+	 */
+	private boolean isDeliveryBoundReadWrite(TaskRecord task, PlanRun run) {
+		if (task.getExecutionMode() != ExecutionMode.READ_WRITE) {
+			return false;
+		}
+		if (run == null || run.getPlan() == null) {
+			return false;
+		}
+		return run.getPlan().steps().stream().anyMatch(PlanStep::requiresWorkspaceChange);
+	}
+
+	/**
+	 * CLOSED-LOOP-FIX-V1：delivery-bound Task 的 PlanRun SUCCESS 语义。
+	 * - DeliveryPipeline COMPLETE → Task SUCCESS（唯一合法终态）
+	 * - DeliveryPipeline FAILED → 不得 SUCCESS（保持 RUNNING，交 Recovery）
+	 * - 无 pipeline / RUNNING / WAITING → 保持 RUNNING（等待 Delivery 推进）
+	 */
+	private void applyDeliveryBoundSuccess(TaskRecord task, PlanRun run) {
+		DeliveryPipeline pipeline = deliveryPipelineService == null
+			? null : deliveryPipelineService.get(task.getTaskId());
+		if (pipeline != null && pipeline.getStatus() == DeliveryStatus.COMPLETE) {
+			task.markSuccess();
+		}
+		else if (pipeline != null && pipeline.getStatus() == DeliveryStatus.FAILED) {
+			task.markRunning();
+		}
+		else {
+			task.markRunning();
 		}
 	}
 
@@ -457,6 +519,13 @@ public class TaskCenterService {
 			return;
 		}
 		task.setPlanRunId(runId);
+		// CLOSED-LOOP-FIX-V1：READ_WRITE + requiresWorkspaceChange 的 FAILED 恢复同样
+		// 不得直接 markSuccess——必须等 DeliveryPipeline COMPLETE，否则绕过 Delivery 假 SUCCESS。
+		if (isDeliveryBoundReadWrite(task, run)) {
+			applyDeliveryBoundSuccess(task, run);
+			repository.save(task);
+			return;
+		}
 		task.markSuccess();
 		repository.save(task);
 		if (analysisProjectionCoordinator != null) {

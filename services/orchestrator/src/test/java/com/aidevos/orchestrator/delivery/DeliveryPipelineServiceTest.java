@@ -561,7 +561,9 @@ class DeliveryPipelineServiceTest {
 
 	// ==================== V1-FLOW-CONFORMANCE 6 KEY TESTS ====================
 
-	/** 1. Change REVIEWING → 不启动 Pipeline/Validation */
+	/**
+	 * 1. Change REVIEWING → 不创建 Pipeline（CLOSED-LOOP-FIX-V1：不允许空 changeSetId pipeline）
+	 */
 	@Test
 	void reviewingChangeDoesNotStartPipelineOrValidation() {
 		ChangeSet change = changeService.createChange("task-1", "workspace-1", "project-a",
@@ -572,9 +574,8 @@ class DeliveryPipelineServiceTest {
 
 		DeliveryPipeline pipeline = pipelineService.advance("task-1");
 
-		assertEquals(DeliveryStage.CHANGE_READY, pipeline.getCurrentStage());
-		assertTrue(pipeline.getChangeSetId() == null || pipeline.getChangeSetId().isBlank(),
-			"REVIEWING 阶段不得绑定 change");
+		assertNull(pipeline, "REVIEWING 阶段不得创建空 changeSetId pipeline");
+		assertNull(pipelineRepository.get("task-1"), "REVIEWING 阶段不得落库 pipeline");
 		verify(validationService, never()).startDelivery(anyString());
 	}
 

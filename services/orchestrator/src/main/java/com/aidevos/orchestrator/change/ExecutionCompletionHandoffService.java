@@ -9,7 +9,6 @@ import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceStatus;
 import com.aidevos.orchestrator.taskcenter.ExecutionMode;
 import com.aidevos.orchestrator.taskcenter.TaskCenterService;
 import com.aidevos.orchestrator.taskcenter.TaskRecord;
-import com.aidevos.orchestrator.taskcenter.TaskStatus;
 import com.aidevos.orchestrator.change.ChangeStatus;
 import java.util.Map;
 import java.util.Optional;
@@ -35,8 +34,10 @@ public class ExecutionCompletionHandoffService {
     public synchronized Optional<ChangeSet> project(String taskId, String executionId) {
         if (taskId == null || taskId.isBlank()) return Optional.empty();
         TaskRecord task = tasks.getTask(taskId).orElse(null);
-        if (task == null || task.getStatus() != TaskStatus.SUCCESS
-                || task.getExecutionMode() != ExecutionMode.READ_WRITE) return Optional.empty();
+        // CLOSED-LOOP-FIX-V1：ChangeSet 生成不再要求 task 已 SUCCESS。
+        // READ_WRITE 的 PlanRun 完成后（含 delivery-bound）即应生成 ChangeSet，
+        // 否则 Task 不提前 SUCCESS 时 ChangeSet 永不生成（原连锁矛盾）。
+        if (task == null || task.getExecutionMode() != ExecutionMode.READ_WRITE) return Optional.empty();
         ExecutionWorkspace workspace = reviews.findWorkspace(taskId);
         if (workspace == null || workspace.getStatus() != ExecutionWorkspaceStatus.COMPLETED) return Optional.empty();
         String effectiveExecution = executionId == null || executionId.isBlank()
