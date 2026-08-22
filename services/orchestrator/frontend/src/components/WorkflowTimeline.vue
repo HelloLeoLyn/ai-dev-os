@@ -76,6 +76,13 @@ const stages = computed(() =>
 .timeline-stage.is-completed .stage-status {
   color: var(--color-success);
 }
+.timeline-stage.is-skipped {
+  border-color: var(--color-border);
+  background: rgb(255 255 255 / 1%);
+}
+.timeline-stage.is-skipped .stage-status {
+  color: var(--color-text-muted);
+}
 .timeline-stage.is-waiting {
   border-color: var(--color-warning);
 }

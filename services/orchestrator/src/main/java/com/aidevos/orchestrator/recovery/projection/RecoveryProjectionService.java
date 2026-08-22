@@ -322,10 +322,25 @@ public class RecoveryProjectionService {
 
 	private RecoveryProjection completedProjection(TaskRecord task, DeliveryPipeline pipeline,
 			DeliveryEntities entities) {
+		// Timeline 事实一致性：completedStages 只能包含真实发生/成功的实体。
+		// 前置阶段（planRun/workspace/execution/review/change）来自 PreDeliverySnapshot 事实；
+		// delivery 阶段来自成功实体（completedStages(entities)）。
+		// 不允许根据 Task SUCCESS 推断后续阶段全部 completed。
+		List<Stage> completed = new ArrayList<>();
+		for (Stage stage : frontCompletedStages(preDeliverySnapshot(task))) {
+			if (!completed.contains(stage)) {
+				completed.add(stage);
+			}
+		}
+		for (Stage stage : completedStages(entities)) {
+			if (!completed.contains(stage)) {
+				completed.add(stage);
+			}
+		}
 		return RecoveryProjection.of(task.getTaskId(), Stage.COMPLETE,
 			ProgressState.COMPLETED, null, List.of(),
 			evidence(task, pipeline, entities, null, "COMPLETED"),
-			new RecoveryPoint(Stage.COMPLETE, null, completedStages(entities), List.of()));
+			new RecoveryPoint(Stage.COMPLETE, null, completed, List.of()));
 	}
 
 	private RecoveryProjection failedTerminalProjection(TaskRecord task,

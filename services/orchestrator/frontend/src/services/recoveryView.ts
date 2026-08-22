@@ -55,13 +55,28 @@ export type TimelineStatus =
   | 'WAITING'
   | 'WARNING'
   | 'FAILED'
+  | 'SKIPPED'
   | 'NOT_STARTED'
 
-/** 当前 stage 根据 ProgressState 映射；completedStages 用 RecoveryPoint；其余 NOT_STARTED。 */
+/**
+ * Timeline 阶段状态（事实驱动，UI-V1）。
+ *
+ * 规则：
+ * 1. 只有 RecoveryPoint.completedStages（后端按真实成功实体推导）包含的阶段才显示 COMPLETED。
+ * 2. 当前阶段按 ProgressState 映射；COMPLETE 终态阶段只有 delivery 链真实完整
+ *    （completedStages 含 CI 等 delivery 实体）才显示 COMPLETED，否则视为未发生/被跳过。
+ * 3. 任务终态（COMPLETED）但某阶段无完成事实 → SKIPPED（未发生/被跳过），绝不伪装 COMPLETED。
+ * 4. 禁止根据 Task SUCCESS 推导“当前阶段之前全部 completed”。
+ */
 export function timelineStatus(stage: Stage, projection: RecoveryProjection | null): TimelineStatus {
   if (!projection) {
     return 'NOT_STARTED'
   }
+  // 1. 真实完成事实优先：completedStages 只含真实发生/成功的实体
+  if (projection.recoveryPoint.completedStages.includes(stage)) {
+    return 'COMPLETED'
+  }
+  // 2. 当前阶段按 progressState 映射
   if (stage === projection.currentStage) {
     switch (projection.progressState) {
       case 'RUNNING':
@@ -77,18 +92,20 @@ export function timelineStatus(stage: Stage, projection: RecoveryProjection | nu
       case 'FAILED_TERMINAL':
         return 'FAILED'
       case 'COMPLETED':
+        // COMPLETE 终态：只有 delivery 链真实完整（completedStages 含 CI）才算完整完成；
+        // 无 DeliveryPipeline COMPLETE 事实时（如 Task SUCCESS 但无 delivery 实体）
+        // 不能显示为完整 Delivery 完成 → SKIPPED。
+        if (stage === 'COMPLETE') {
+          return projection.recoveryPoint.completedStages.includes('CI')
+            ? 'COMPLETED'
+            : 'SKIPPED'
+        }
         return 'COMPLETED'
     }
   }
-  if (projection.recoveryPoint.completedStages.includes(stage)) {
-    return 'COMPLETED'
-  }
+  // 3. 任务终态但该阶段无完成事实 → 未发生/被跳过，不伪装 COMPLETED
   if (projection.progressState === 'COMPLETED') {
-    const index = STAGE_ORDER.indexOf(stage)
-    const current = STAGE_ORDER.indexOf(projection.currentStage)
-    if (current >= 0 && index <= current) {
-      return 'COMPLETED'
-    }
+    return 'SKIPPED'
   }
   return 'NOT_STARTED'
 }

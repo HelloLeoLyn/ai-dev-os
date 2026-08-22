@@ -1404,4 +1404,40 @@ class RecoveryProjectionServiceTest {
 		assertEquals(ProgressState.RUNNING, projection.progressState(),
 			"无心跳证据 -> 不伪造 stall，保持 RUNNING");
 	}
+
+	// ==================== WORKFLOW-TIMELINE-FACT-CONSISTENCY-FIX ====================
+	// CASE 1：Task COMPLETED + ChangeSet CREATED + 无 Validation/Commit/Push/PR/CI/Delivery
+	// -> completedStages 只能含真实发生的前置阶段，绝不能含未发生的 delivery 阶段。
+
+	@Test
+	void completedWithoutDeliveryOnlyMarksRealPreDeliveryStages() {
+		TaskRecord task = task(TaskStatus.COMPLETED, "pr-1");
+		stubTask(task);
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(null);
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(null);
+		stubPreDelivery(planRun(PlanRunStatus.SUCCESS),
+			executionDetail("SUCCESS", null, null),
+			workspace(ExecutionWorkspaceStatus.COMPLETED), null);
+		when(changeService.getChangesByTask(TASK_ID))
+			.thenReturn(List.of(change(ChangeStatus.CREATED)));
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.COMPLETED, projection.progressState());
+		assertEquals(Stage.COMPLETE, projection.currentStage());
+		List<Stage> completed = projection.recoveryPoint().completedStages();
+		// 真实发生的前置阶段可标记完成
+		assertTrue(completed.contains(Stage.PLANNING), "planRun 存在 -> PLANNING 完成");
+		assertTrue(completed.contains(Stage.EXECUTION), "execution SUCCESS -> EXECUTION 完成");
+		assertTrue(completed.contains(Stage.CHANGE), "change CREATED -> CHANGE 完成");
+		// 无 ValidationRun / QualityGate / Commit / Push / PR / CI 事实 -> 绝不能 completed
+		assertFalse(completed.contains(Stage.VALIDATION), "无 ValidationRun 不能 completed");
+		assertFalse(completed.contains(Stage.QUALITY_GATE), "无 QualityGate 不能 completed");
+		assertFalse(completed.contains(Stage.COMMIT), "无 CommitRecord 不能 completed");
+		assertFalse(completed.contains(Stage.REMOTE_PUSH), "无成功 Push 不能 completed");
+		assertFalse(completed.contains(Stage.PULL_REQUEST), "无 PR 不能 completed");
+		assertFalse(completed.contains(Stage.CI), "无 CI Run 不能 completed");
+		assertFalse(completed.contains(Stage.COMPLETE),
+			"无 DeliveryPipeline COMPLETE 不能把 Complete 标为 completed");
+	}
 }

@@ -304,3 +304,78 @@ describe('action POST updates UI from after projection', () => {
     expect(viewSource).toContain("projection.value?.progressState === 'WAITING_HUMAN'")
   })
 })
+
+// ==================== WORKFLOW-TIMELINE-FACT-CONSISTENCY-FIX：事实驱动 timeline ====================
+
+describe('timeline fact consistency: 未发生阶段不伪装 COMPLETED', () => {
+  // CASE 1：Task SUCCESS + ChangeSet CREATED + 无 Validation/Commit/Push/PR/CI
+  it('CASE 1: 只有前置事实的阶段 COMPLETED，后续无事实阶段 SKIPPED', () => {
+    const p = projection({
+      currentStage: 'COMPLETE',
+      progressState: 'COMPLETED',
+      allowedActions: [],
+      recoveryPoint: {
+        stage: 'COMPLETE', resumeFrom: null,
+        completedStages: ['PLANNING', 'PLAN_APPROVAL', 'WORKSPACE_PREPARATION', 'CODE_GENERATION', 'EXECUTION', 'CHANGE'],
+        willRerunStages: [],
+      },
+    })
+    // 有真实事实的前置阶段 → COMPLETED
+    expect(timelineStatus('PLANNING', p)).toBe('COMPLETED')
+    expect(timelineStatus('EXECUTION', p)).toBe('COMPLETED')
+    expect(timelineStatus('CHANGE', p)).toBe('COMPLETED')
+    // 无 ValidationRun → Validation 不能 COMPLETED
+    expect(timelineStatus('VALIDATION', p)).toBe('SKIPPED')
+    expect(timelineStatus('QUALITY_GATE', p)).toBe('SKIPPED')
+    // 无 CommitRecord → Commit 不能 COMPLETED
+    expect(timelineStatus('COMMIT', p)).toBe('SKIPPED')
+    // 无成功 Push → Remote Push 不能 COMPLETED
+    expect(timelineStatus('REMOTE_PUSH', p)).toBe('SKIPPED')
+    // 无 PR → Pull Request 不能 COMPLETED
+    expect(timelineStatus('PULL_REQUEST', p)).toBe('SKIPPED')
+    // 无 CI Run → CI 不能 COMPLETED
+    expect(timelineStatus('CI', p)).toBe('SKIPPED')
+    // 无 DeliveryPipeline COMPLETE → Complete 不能显示为完整 Delivery 完成
+    expect(timelineStatus('COMPLETE', p)).toBe('SKIPPED')
+  })
+
+  // CASE 2：完整 DeliveryPipeline COMPLETE → 对应阶段正常 COMPLETED
+  it('CASE 2: 完整 delivery 链（含 CI）→ 各阶段 COMPLETED', () => {
+    const p = projection({
+      currentStage: 'COMPLETE',
+      progressState: 'COMPLETED',
+      allowedActions: [],
+      recoveryPoint: {
+        stage: 'COMPLETE', resumeFrom: null,
+        completedStages: ['CHANGE', 'VALIDATION', 'QUALITY_GATE', 'COMMIT', 'REMOTE_PUSH', 'PULL_REQUEST', 'CI'],
+        willRerunStages: [],
+      },
+    })
+    expect(timelineStatus('VALIDATION', p)).toBe('COMPLETED')
+    expect(timelineStatus('QUALITY_GATE', p)).toBe('COMPLETED')
+    expect(timelineStatus('COMMIT', p)).toBe('COMPLETED')
+    expect(timelineStatus('REMOTE_PUSH', p)).toBe('COMPLETED')
+    expect(timelineStatus('PULL_REQUEST', p)).toBe('COMPLETED')
+    expect(timelineStatus('CI', p)).toBe('COMPLETED')
+    // COMPLETE 当前阶段：completedStages 含 CI → 完整完成
+    expect(timelineStatus('COMPLETE', p)).toBe('COMPLETED')
+  })
+
+  // CASE 3：明确 SKIPPED / NOT_APPLICABLE → 显示 SKIPPED，不伪装 COMPLETED
+  it('CASE 3: 终态无任何事实的阶段显示 SKIPPED', () => {
+    const p = projection({
+      currentStage: 'COMPLETE',
+      progressState: 'COMPLETED',
+      allowedActions: [],
+      recoveryPoint: {
+        stage: 'COMPLETE', resumeFrom: null,
+        completedStages: [],
+        willRerunStages: [],
+      },
+    })
+    expect(timelineStatus('VALIDATION', p)).toBe('SKIPPED')
+    expect(timelineStatus('COMMIT', p)).toBe('SKIPPED')
+    expect(timelineStatus('CI', p)).toBe('SKIPPED')
+    expect(timelineStatus('COMPLETE', p)).toBe('SKIPPED')
+  })
+})
