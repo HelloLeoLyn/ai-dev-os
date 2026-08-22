@@ -2,6 +2,113 @@
 
 当前版本： v1.2.2
 
+## Quick Start / 新手从这里开始
+
+> 第一次接触 AI Dev OS？从这里开始。完整版见 📖 [AI Dev OS 新手使用指南](docs/user/AI-Dev-OS新手使用指南.md)。
+
+### AI Dev OS 是什么
+
+AI Dev OS 是一个 AI 开发操作系统：你把任务用自然语言写下来，它负责规划、执行、验证并汇报结果。你不需要理解内部架构，只需要学会三件事：**创建任务 → 审批 → 看结果**。
+
+### 适合做什么
+
+- 让 AI 分析代码、审计问题、诊断故障、输出报告（READ_ONLY 任务）
+- 让 AI 修改代码、修复 Bug、重构、补测试（READ_WRITE 任务）
+- 把重复的“读代码、写代码、跑测试”交给 AI，你做审批和把关
+
+### 第一次使用前需要什么
+
+- 一台开发机（Java 21 + Node.js + Docker，搭建步骤见 `docs/manual/v1.0/`）
+- 一个模型提供方凭据（如 DeepSeek API Key），放在仓库外 `~/.config/ai-dev-os/secrets.env`（模板：`services/orchestrator/scripts/secrets.env.example`）
+- 一个现代浏览器
+
+### 如何启动
+
+一键启动前后端（推荐）：
+
+```bash
+cd services/orchestrator/scripts
+./start-all.sh
+```
+
+分开启动：
+
+```bash
+# 终端 1：后端
+./start-backend.sh
+
+# 终端 2：前端
+./start-frontend.sh
+```
+
+使用 PostgreSQL 持久化（需先在 secrets.env 配置 `AI_DEV_OS_POSTGRES_PASSWORD`）：
+
+```bash
+./start-backend-postgres.sh
+```
+
+### 浏览器访问地址
+
+- 前端（主入口）：http://127.0.0.1:15174
+- 后端健康检查：http://127.0.0.1:18080/actuator/health
+
+### 第一个任务：5 步走
+
+1. **创建 Project**：左侧菜单「Projects」→ 填名称和路径 → 创建项目
+2. **创建 Task**：进入项目 → 「创建任务」→ 填名称、选 Workspace、选执行模式、粘贴目标 → 「创建并规划」
+3. **审批 Plan**：任务进入 Awaiting approval，打开任务 → 「Approve Plan」
+4. **看执行**：任务自动执行，在任务详情的 Execution / Analysis 页看进度
+5. **看结果**：任务完成或失败，Dashboard 和任务详情页都会显示
+
+### READ_ONLY / READ_WRITE 怎么选
+
+- 只想让 AI **看和分析**（审计、诊断、盘点、读代码、出报告）→ **READ_ONLY**
+- 想让 AI **动手改**（开发、修复、重构、改测试）→ **READ_WRITE**
+
+你显式选择什么模式，系统就以什么模式为准。
+
+### 两个审批是什么意思
+
+- **Plan Approval**：AI 先给出执行计划，你确认“计划没问题”后才开始执行
+- **Workspace Write Approval**：READ_WRITE 任务真正改代码前，再确认一次“允许写入工作区”
+
+### Execution 页面主要看什么
+
+- 任务当前在哪个阶段（Current Stage）
+- 下一步需要你做什么（Next action）
+- 有没有失败、卡住或需要恢复（Action Required / Blocker）
+
+### Action Required 出现时怎么办
+
+**Action Required 不等于失败。** 它表示“现在需要你操作”（审批 / 决定 / 处理）。按页面提示操作即可。
+
+### 一条任务完成会经历哪些阶段
+
+READ_WRITE 典型流程：
+
+```
+Create Task → Plan → Approve Plan → Workspace Write Approval
+→ Execution → Review → Promote → Validation → Complete
+```
+
+READ_ONLY 典型流程：
+
+```
+Create Task → Plan → Approve Plan → Execution → Analysis → Complete
+```
+
+### 失败时第一步看哪里
+
+打开任务详情 → 看 Blocker / Failure 原因 → 按提示操作：系统提供 Retry 动作时可以重试；提示 FAILED_TERMINAL 时先看原因，不要盲目 Retry。
+
+### 详细文档
+
+- 📖 [AI Dev OS 新手使用指南](docs/user/AI-Dev-OS新手使用指南.md)（新人通读）
+- 🔧 [搭建手册](docs/manual/AI-Dev-OS搭建手册.md)（环境搭建）
+- 🛠 [运维手册](docs/operation/runbook.md)（启动、健康检查、故障恢复）
+
+---
+
 ## 0. 2026-08-05 Phase 8 生产可靠性完成
 
 Phase 8（Production Reliability）已完整交付，含 8-F 生产验证与运维门禁。
