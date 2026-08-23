@@ -15,6 +15,7 @@ import com.aidevos.orchestrator.executor.codex.CodexApprovalPolicy;
 import com.aidevos.orchestrator.executor.codex.CodexCommandBuilder;
 import com.aidevos.orchestrator.executor.codex.CodexErrorClassifier;
 import com.aidevos.orchestrator.executor.codex.CodexExecutor;
+import com.aidevos.orchestrator.executor.codex.CodexModelCatalogProvider;
 import com.aidevos.orchestrator.executor.codex.CodexOutputSchemaProvider;
 import com.aidevos.orchestrator.executor.codex.CodexProperties;
 import com.aidevos.orchestrator.executor.codex.CodexResultMapper;
@@ -373,12 +374,14 @@ class CodexExecutorTest {
 		properties.setTimeout(Duration.ofMinutes(1));
 		CodexOutputSchemaProvider schemaProvider = mock(CodexOutputSchemaProvider.class);
 		when(schemaProvider.path()).thenReturn("/tmp/schema.json");
+		CodexModelCatalogProvider catalogProvider = mock(CodexModelCatalogProvider.class);
+		when(catalogProvider.catalogPath(any())).thenReturn("/tmp/ai-dev-os-model-catalog.json");
 		UntrackedArtifactCollector untrackedCollector = mock(UntrackedArtifactCollector.class);
 		when(untrackedCollector.collect(any(), any())).thenReturn(List.of());
 		return new CodexExecutor(commandExecutor, resolver, gitInspector,
 			new CodexResultMapper(new ObjectMapper()), mock(CodingApprovalService.class),
 			new ArtifactContentLimiter(10_000), properties,
-			new CodexCommandBuilder(properties, new CoderPromptBuilder(), schemaProvider),
+			new CodexCommandBuilder(properties, new CoderPromptBuilder(), schemaProvider, catalogProvider),
 			untrackedCollector, null, modelResolver, classifier) {
 			@Override
 			protected String environmentValue(String name) {

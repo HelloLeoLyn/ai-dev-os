@@ -24,12 +24,26 @@ public class CodexCommandBuilder {
 	private final CodexProperties codexProperties;
 	private final CoderPromptBuilder promptBuilder;
 	private final CodexOutputSchemaProvider schemaProvider;
+	private final CodexModelCatalogProvider catalogProvider;
 
+	/**
+	 * Compatibility constructor for tests that do not exercise custom provider
+	 * base URLs. When a provider base URL is configured and the catalog
+	 * provider is missing the builder fails closed instead of letting codex
+	 * fall back to remote models discovery.
+	 */
 	public CodexCommandBuilder(CodexProperties codexProperties, CoderPromptBuilder promptBuilder,
 			CodexOutputSchemaProvider schemaProvider) {
+		this(codexProperties, promptBuilder, schemaProvider, null);
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired
+	public CodexCommandBuilder(CodexProperties codexProperties, CoderPromptBuilder promptBuilder,
+			CodexOutputSchemaProvider schemaProvider, CodexModelCatalogProvider catalogProvider) {
 		this.codexProperties = codexProperties;
 		this.promptBuilder = promptBuilder;
 		this.schemaProvider = schemaProvider;
+		this.catalogProvider = catalogProvider;
 	}
 
 	public List<String> build(ExecutionContext context, String workspacePath, CodexSandbox sandbox) {
@@ -68,6 +82,19 @@ public class CodexCommandBuilder {
 			command.add("-c");
 			command.add("model_providers." + providerId + ".env_key=\"" + credentialRef + "\"");
 		}
+		// CODEX-PROVIDER-MODEL-DISCOVERY-COMPAT-FIX-V1：codex 0.145.0 启动时会向
+		// {base_url}/models 刷新可用模型列表；DeepSeek 返回 OpenAI 兼容的
+		// {"object":"list","data":[...]}，而 codex 期望 {"models":[...]} →
+		// missing field 'models' → 启动失败。系统已显式配置 model（--model），
+		// 远程 discovery 无必要：注入 model_catalog_json 指向本地静态模型目录
+		// （StaticModelsManager），codex 完全跳过远程 /models 请求。
+		if (catalogProvider == null) {
+			throw new IllegalStateException(
+				"Model catalog provider is required when a provider base URL is configured");
+		}
+		String catalogPath = catalogProvider.catalogPath(resolvedModel(context));
+		command.add("-c");
+		command.add("model_catalog_json=\"" + catalogPath + "\"");
 	}
 
 	private String resolvedModel(ExecutionContext context) {

@@ -33,8 +33,10 @@ class CodexCommandBuilderTest {
 	@Test
 	void shouldRouteDeepSeekThroughProviderOverrides() {
 		CodexProperties properties = properties("codex", CodexApprovalPolicy.NEVER);
+		CodexModelCatalogProvider catalogProvider = mock(CodexModelCatalogProvider.class);
+		when(catalogProvider.catalogPath("deepseek-v4-flash")).thenReturn("/tmp/ai-dev-os-model-catalog.json");
 		CodexCommandBuilder builder = new CodexCommandBuilder(properties,
-			prompt("Implement a new feature"), schemaProvider("/tmp/schema.json"));
+			prompt("Implement a new feature"), schemaProvider("/tmp/schema.json"), catalogProvider);
 
 		ExecutionContext context = new ExecutionContext();
 		context.setDescription("Implement a new feature");
@@ -48,8 +50,53 @@ class CodexCommandBuilderTest {
 			"-c", "model_provider=\"deepseek\"",
 			"-c", "model_providers.deepseek.base_url=\"https://api.deepseek.com\"",
 			"-c", "model_providers.deepseek.env_key=\"OPENAI_API_KEY\"",
+			"-c", "model_catalog_json=\"/tmp/ai-dev-os-model-catalog.json\"",
 			"exec", "--cd", "/workspace/project", "--sandbox", "workspace-write", "--json",
 			"--output-schema", "/tmp/schema.json", "Implement a new feature"), command);
+	}
+
+	@Test
+	void failsClosedWhenProviderBaseUrlConfiguredWithoutCatalogProvider() {
+		CodexProperties properties = properties("codex", CodexApprovalPolicy.NEVER);
+		CodexCommandBuilder builder = new CodexCommandBuilder(properties,
+			prompt("Implement a new feature"), schemaProvider("/tmp/schema.json"));
+
+		ExecutionContext context = new ExecutionContext();
+		context.setDescription("Implement a new feature");
+		context.getParameters().put("model", "deepseek-v4-flash");
+		context.getParameters().put("modelProvider", "deepseek");
+		context.getParameters().put("providerBaseUrl", "https://api.deepseek.com");
+		IllegalStateException exception = org.junit.jupiter.api.Assertions.assertThrows(
+			IllegalStateException.class,
+			() -> builder.build(context, "/workspace/project", CodexSandbox.WORKSPACE_WRITE));
+		org.junit.jupiter.api.Assertions.assertTrue(
+			exception.getMessage().contains("Model catalog provider is required"));
+	}
+
+	@Test
+	void coderAndAnalystUseSameProviderTransportConfiguration() {
+		CodexProperties properties = properties("codex", CodexApprovalPolicy.NEVER);
+		CodexModelCatalogProvider catalogProvider = mock(CodexModelCatalogProvider.class);
+		when(catalogProvider.catalogPath("deepseek-v4-flash")).thenReturn("/tmp/ai-dev-os-model-catalog.json");
+		CodexCommandBuilder builder = new CodexCommandBuilder(properties,
+			prompt("Implement a new feature"), schemaProvider("/tmp/schema.json"), catalogProvider);
+
+		ExecutionContext context = new ExecutionContext();
+		context.setDescription("Implement a new feature");
+		context.getParameters().put("model", "deepseek-v4-flash");
+		context.getParameters().put("modelProvider", "deepseek");
+		context.getParameters().put("providerBaseUrl", "https://api.deepseek.com");
+		context.getParameters().put("credentialRef", "OPENAI_API_KEY");
+
+		List<String> coderCommand = builder.build(context, "/workspace/project", CodexSandbox.WORKSPACE_WRITE);
+		List<String> analystCommand = builder.build(context, "/workspace/project", CodexSandbox.READ_ONLY);
+
+		// Provider/model transport 配置完全一致（coder 与 analyst 只应在 sandbox 上不同）
+		List<String> coderTransport = coderCommand.subList(0, coderCommand.indexOf("exec"));
+		List<String> analystTransport = analystCommand.subList(0, analystCommand.indexOf("exec"));
+		assertEquals(coderTransport, analystTransport);
+		assertEquals("workspace-write", coderCommand.get(coderCommand.indexOf("--sandbox") + 1));
+		assertEquals("read-only", analystCommand.get(analystCommand.indexOf("--sandbox") + 1));
 	}
 
 	@Test
