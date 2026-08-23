@@ -32,41 +32,347 @@ public class CodexOutputSchemaProvider {
 			""");
 		analysisSchemaPath = Files.createTempFile("ai-dev-os-analysis-result-", ".json");
 		Files.writeString(analysisSchemaPath, """
-			{
-			  "type":"object","additionalProperties":false,
-			  "required":["schemaVersion","summary","findings","recommendations"],
-			  "properties":{
-			    "schemaVersion":{"type":"string"},"summary":{"type":"string"},
-			    "findings":{"type":"array","items":{"type":"object","additionalProperties":false,
-			      "required":["findingId","title","summary","category","severity","confidence","scope","evidenceRefs"],
-			      "properties":{"findingId":{"type":"string"},"title":{"type":"string"},"summary":{"type":"string"},
-			      "category":{"type":"string"},"severity":{"enum":["LOW","MEDIUM","HIGH","CRITICAL"]},
-			      "confidence":{"type":"number","minimum":0,"maximum":1},"scope":{"type":"array","items":{"type":"string"}},
-			      "evidenceRefs":{"type":"array","items":{"$ref":"#/$defs/evidence"}}}}},
-			    "recommendations":{"type":"array","items":{"type":"object","additionalProperties":false,
-			    "required":["localRecommendationId","findingIds","title","rationale","priority","risk","benefit","scope","dependencies","suggestedExecutionMode","approvalRequired","evidenceRefs","confidence","recommendedNextAction"],
-			      "properties":{"localRecommendationId":{"type":"string","description":"Analysis-local identifier such as R-001. The server generates the global recommendationId."},"findingIds":{"type":"array","items":{"type":"string"}},
-			      "title":{"type":"string"},"rationale":{"type":"string"},"priority":{"enum":["LOW","MEDIUM","HIGH","CRITICAL"]},
-			      "risk":{"enum":["LOW","MEDIUM","HIGH","CRITICAL"]},"benefit":{"enum":["LOW","MEDIUM","HIGH","CRITICAL"]},
-			      "scope":{"type":"array","items":{"type":"string"}},"dependencies":{"type":"array","items":{"type":"string"}},
-			      "suggestedExecutionMode":{"enum":["READ_ONLY","READ_WRITE"]},"approvalRequired":{"type":"boolean"},
-			      "evidenceRefs":{"type":"array","items":{"$ref":"#/$defs/evidence"}},"confidence":{"type":"number","minimum":0,"maximum":1},
-			      "recommendedNextAction":{"$ref":"#/$defs/action"}}}}
-			  },
-			  "$defs":{
-			    "evidence":{"type":"object","additionalProperties":false,"required":["type","ref","label","artifactType","uri","line","contentHash"],"properties":{
-			      "type":{"enum":["ARTIFACT","SOURCE_FILE"],"description":"Use SOURCE_FILE for a current-workspace relative path, or ARTIFACT for a stable artifact name or URI from this execution."},
-			      "ref":{"type":"string","description":"SOURCE_FILE refs must be workspace-relative and must not be absolute or escape with '..'. ARTIFACT refs must be a real stable artifact name or URI produced by this execution, such as analysis-result.json, codex-events.jsonl, codex-result.txt, changes.patch, cached-changes.patch, git-diff-stat.txt, git-status-before.txt, git-status-after.txt, or untracked-files.txt."},
-			      "label":{"type":["string","null"]},"artifactType":{"type":["string","null"]},"uri":{"type":["string","null"]},
-			      "line":{"type":["integer","null"]},"contentHash":{"type":["string","null"]}}},
-			    "action":{"type":"object","additionalProperties":false,
-			      "required":["actionId","title","description","goal","acceptanceCriteria","scope","dependencies","suggestedExecutionMode","approvalRequired","estimatedComplexity"],
-			      "properties":{"actionId":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"goal":{"type":"string"},
-			      "acceptanceCriteria":{"type":"array","items":{"type":"string"}},"scope":{"type":"array","items":{"type":"string"}},
-			      "dependencies":{"type":"array","items":{"type":"string"}},"suggestedExecutionMode":{"enum":["READ_ONLY","READ_WRITE"]},
-			      "approvalRequired":{"type":"boolean"},"estimatedComplexity":{"enum":["SMALL","MEDIUM","LARGE"]}}}
+			  {
+			    "type": "object",
+			    "additionalProperties": false,
+			    "required": [
+			      "schemaVersion",
+			      "summary",
+			      "findings",
+			      "recommendations"
+			    ],
+			    "properties": {
+			      "schemaVersion": {
+			        "type": "string"
+			      },
+			      "summary": {
+			        "type": "string"
+			      },
+			      "findings": {
+			        "type": "array",
+			        "items": {
+			          "type": "object",
+			          "additionalProperties": false,
+			          "required": [
+			            "findingId",
+			            "title",
+			            "summary",
+			            "category",
+			            "severity",
+			            "confidence",
+			            "scope",
+			            "evidenceRefs"
+			          ],
+			          "properties": {
+			            "findingId": {
+			              "type": "string"
+			            },
+			            "title": {
+			              "type": "string"
+			            },
+			            "summary": {
+			              "type": "string"
+			            },
+			            "category": {
+			              "type": "string"
+			            },
+			            "severity": {
+			              "enum": [
+			                "LOW",
+			                "MEDIUM",
+			                "HIGH",
+			                "CRITICAL"
+			              ]
+			            },
+			            "confidence": {
+			              "type": "number",
+			              "minimum": 0,
+			              "maximum": 1
+			            },
+			            "scope": {
+			              "type": "array",
+			              "items": {
+			                "type": "string"
+			              }
+			            },
+			            "evidenceRefs": {
+			              "type": "array",
+			              "items": {
+			                "type": "object",
+			                "additionalProperties": false,
+			                "required": [
+			                  "type",
+			                  "ref",
+			                  "label",
+			                  "artifactType",
+			                  "uri",
+			                  "line",
+			                  "contentHash"
+			                ],
+			                "properties": {
+			                  "type": {
+			                    "enum": [
+			                      "ARTIFACT",
+			                      "SOURCE_FILE"
+			                    ],
+			                    "description": "Use SOURCE_FILE for a current-workspace relative path, or ARTIFACT for a stable artifact name or URI from this execution."
+			                  },
+			                  "ref": {
+			                    "type": "string",
+			                    "description": "SOURCE_FILE refs must be workspace-relative and must not be absolute or escape with '..'. ARTIFACT refs must be a real stable artifact name or URI produced by this execution, such as analysis-result.json, codex-events.jsonl, codex-result.txt, changes.patch, cached-changes.patch, git-diff-stat.txt, git-status-before.txt, git-status-after.txt, or untracked-files.txt."
+			                  },
+			                  "label": {
+			                    "type": [
+			                      "string",
+			                      "null"
+			                    ]
+			                  },
+			                  "artifactType": {
+			                    "type": [
+			                      "string",
+			                      "null"
+			                    ]
+			                  },
+			                  "uri": {
+			                    "type": [
+			                      "string",
+			                      "null"
+			                    ]
+			                  },
+			                  "line": {
+			                    "type": [
+			                      "integer",
+			                      "null"
+			                    ]
+			                  },
+			                  "contentHash": {
+			                    "type": [
+			                      "string",
+			                      "null"
+			                    ]
+			                  }
+			                }
+			              }
+			            }
+			          }
+			        }
+			      },
+			      "recommendations": {
+			        "type": "array",
+			        "items": {
+			          "type": "object",
+			          "additionalProperties": false,
+			          "required": [
+			            "localRecommendationId",
+			            "findingIds",
+			            "title",
+			            "rationale",
+			            "priority",
+			            "risk",
+			            "benefit",
+			            "scope",
+			            "dependencies",
+			            "suggestedExecutionMode",
+			            "approvalRequired",
+			            "evidenceRefs",
+			            "confidence",
+			            "recommendedNextAction"
+			          ],
+			          "properties": {
+			            "localRecommendationId": {
+			              "type": "string",
+			              "description": "Analysis-local identifier such as R-001. The server generates the global recommendationId."
+			            },
+			            "findingIds": {
+			              "type": "array",
+			              "items": {
+			                "type": "string"
+			              }
+			            },
+			            "title": {
+			              "type": "string"
+			            },
+			            "rationale": {
+			              "type": "string"
+			            },
+			            "priority": {
+			              "enum": [
+			                "LOW",
+			                "MEDIUM",
+			                "HIGH",
+			                "CRITICAL"
+			              ]
+			            },
+			            "risk": {
+			              "enum": [
+			                "LOW",
+			                "MEDIUM",
+			                "HIGH",
+			                "CRITICAL"
+			              ]
+			            },
+			            "benefit": {
+			              "enum": [
+			                "LOW",
+			                "MEDIUM",
+			                "HIGH",
+			                "CRITICAL"
+			              ]
+			            },
+			            "scope": {
+			              "type": "array",
+			              "items": {
+			                "type": "string"
+			              }
+			            },
+			            "dependencies": {
+			              "type": "array",
+			              "items": {
+			                "type": "string"
+			              }
+			            },
+			            "suggestedExecutionMode": {
+			              "enum": [
+			                "READ_ONLY",
+			                "READ_WRITE"
+			              ]
+			            },
+			            "approvalRequired": {
+			              "type": "boolean"
+			            },
+			            "evidenceRefs": {
+			              "type": "array",
+			              "items": {
+			                "type": "object",
+			                "additionalProperties": false,
+			                "required": [
+			                  "type",
+			                  "ref",
+			                  "label",
+			                  "artifactType",
+			                  "uri",
+			                  "line",
+			                  "contentHash"
+			                ],
+			                "properties": {
+			                  "type": {
+			                    "enum": [
+			                      "ARTIFACT",
+			                      "SOURCE_FILE"
+			                    ],
+			                    "description": "Use SOURCE_FILE for a current-workspace relative path, or ARTIFACT for a stable artifact name or URI from this execution."
+			                  },
+			                  "ref": {
+			                    "type": "string",
+			                    "description": "SOURCE_FILE refs must be workspace-relative and must not be absolute or escape with '..'. ARTIFACT refs must be a real stable artifact name or URI produced by this execution, such as analysis-result.json, codex-events.jsonl, codex-result.txt, changes.patch, cached-changes.patch, git-diff-stat.txt, git-status-before.txt, git-status-after.txt, or untracked-files.txt."
+			                  },
+			                  "label": {
+			                    "type": [
+			                      "string",
+			                      "null"
+			                    ]
+			                  },
+			                  "artifactType": {
+			                    "type": [
+			                      "string",
+			                      "null"
+			                    ]
+			                  },
+			                  "uri": {
+			                    "type": [
+			                      "string",
+			                      "null"
+			                    ]
+			                  },
+			                  "line": {
+			                    "type": [
+			                      "integer",
+			                      "null"
+			                    ]
+			                  },
+			                  "contentHash": {
+			                    "type": [
+			                      "string",
+			                      "null"
+			                    ]
+			                  }
+			                }
+			              }
+			            },
+			            "confidence": {
+			              "type": "number",
+			              "minimum": 0,
+			              "maximum": 1
+			            },
+			            "recommendedNextAction": {
+			              "type": "object",
+			              "additionalProperties": false,
+			              "required": [
+			                "actionId",
+			                "title",
+			                "description",
+			                "goal",
+			                "acceptanceCriteria",
+			                "scope",
+			                "dependencies",
+			                "suggestedExecutionMode",
+			                "approvalRequired",
+			                "estimatedComplexity"
+			              ],
+			              "properties": {
+			                "actionId": {
+			                  "type": "string"
+			                },
+			                "title": {
+			                  "type": "string"
+			                },
+			                "description": {
+			                  "type": "string"
+			                },
+			                "goal": {
+			                  "type": "string"
+			                },
+			                "acceptanceCriteria": {
+			                  "type": "array",
+			                  "items": {
+			                    "type": "string"
+			                  }
+			                },
+			                "scope": {
+			                  "type": "array",
+			                  "items": {
+			                    "type": "string"
+			                  }
+			                },
+			                "dependencies": {
+			                  "type": "array",
+			                  "items": {
+			                    "type": "string"
+			                  }
+			                },
+			                "suggestedExecutionMode": {
+			                  "enum": [
+			                    "READ_ONLY",
+			                    "READ_WRITE"
+			                  ]
+			                },
+			                "approvalRequired": {
+			                  "type": "boolean"
+			                },
+			                "estimatedComplexity": {
+			                  "enum": [
+			                    "SMALL",
+			                    "MEDIUM",
+			                    "LARGE"
+			                  ]
+			                }
+			              }
+			            }
+			          }
+			        }
+			      }
+			    }
 			  }
-			}
 			""");
 	}
 

@@ -150,6 +150,32 @@ class CodexCommandBuilderTest {
 	}
 
 	@Test
+	void analystProjectAnalysisCommandUsesAnalysisSchemaAndReadOnlySandbox() {
+		// CODEX-ANALYSIS-SCHEMA-COMPAT-FIX-V1：analyst（README_ONLY + project-analysis）
+		// 必须使用 analysis schema（显式展开版），且 sandbox 保持 read-only。
+		CodexProperties properties = properties("codex", CodexApprovalPolicy.NEVER);
+		CodexModelCatalogProvider catalogProvider = mock(CodexModelCatalogProvider.class);
+		when(catalogProvider.catalogPath("deepseek-v4-flash")).thenReturn("/tmp/ai-dev-os-model-catalog.json");
+		CodexCommandBuilder builder = new CodexCommandBuilder(properties,
+			prompt("Analyze the project"), schemaProvider("/tmp/schema.json", "/tmp/analysis-schema.json"),
+			catalogProvider);
+
+		ExecutionContext context = new ExecutionContext();
+		context.setDescription("Analyze the project");
+		context.getParameters().put("model", "deepseek-v4-flash");
+		context.getParameters().put("taskType", "project-analysis");
+		context.getParameters().put("modelProvider", "deepseek");
+		context.getParameters().put("providerBaseUrl", "https://api.deepseek.com");
+		context.getParameters().put("credentialRef", "OPENAI_API_KEY");
+		List<String> command = builder.build(context, "/workspace/project", CodexSandbox.READ_ONLY);
+
+		assertEquals("/tmp/analysis-schema.json", command.get(command.indexOf("--output-schema") + 1));
+		assertEquals("read-only", command.get(command.indexOf("--sandbox") + 1));
+		assertTrue(command.contains("-c"));
+		assertTrue(command.contains("model_catalog_json=\"/tmp/ai-dev-os-model-catalog.json\""));
+	}
+
+	@Test
 	void projectAnalysisPromptDefinesSafeEvidenceReferences() {
 		CodexCommandBuilder builder=new CodexCommandBuilder(properties("codex",CodexApprovalPolicy.NEVER),
 			new CoderPromptBuilder(),schemaProvider("/tmp/schema.json","/tmp/analysis-schema.json"));
