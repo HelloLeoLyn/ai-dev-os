@@ -98,6 +98,29 @@ class CodexOutputSchemaProviderTest {
 		assertExplicitArrayItemsType(schema, "$");
 	}
 
+	@Test
+	void everyEnumNodeHasExplicitType() throws IOException {
+		// CODEX-ANALYSIS-SCHEMA-COMPAT-FIX-V1（第 2 根因）：DeepSeek validator 要求每个
+		// schema 节点 type/anyOf/$ref 三选一；enum-only 节点（无 type）也会被拒。
+		JsonNode schema = analysisSchema();
+		assertEnumHasExplicitType(schema, "$");
+	}
+
+	private void assertEnumHasExplicitType(JsonNode node, String path) {
+		if (node.isObject()) {
+			if (node.has("enum")) {
+				assertTrue(typeNames(node).contains("string"),
+					path + " enum node must declare explicit type=string");
+			}
+			node.propertyNames().forEach(name ->
+				assertEnumHasExplicitType(node.get(name), path + "." + name));
+		} else if (node.isArray()) {
+			for (int i = 0; i < node.size(); i++) {
+				assertEnumHasExplicitType(node.get(i), path + "[" + i + "]");
+			}
+		}
+	}
+
 	private void assertExplicitArrayItemsType(JsonNode node, String path) {
 		if (node.isObject()) {
 			if (node.has("items")) {

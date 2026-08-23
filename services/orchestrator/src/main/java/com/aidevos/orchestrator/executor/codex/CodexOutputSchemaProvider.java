@@ -82,7 +82,8 @@ public class CodexOutputSchemaProvider {
 			                "MEDIUM",
 			                "HIGH",
 			                "CRITICAL"
-			              ]
+			              ],
+			              "type": "string"
 			            },
 			            "confidence": {
 			              "type": "number",
@@ -115,7 +116,8 @@ public class CodexOutputSchemaProvider {
 			                      "ARTIFACT",
 			                      "SOURCE_FILE"
 			                    ],
-			                    "description": "Use SOURCE_FILE for a current-workspace relative path, or ARTIFACT for a stable artifact name or URI from this execution."
+			                    "description": "Use SOURCE_FILE for a current-workspace relative path, or ARTIFACT for a stable artifact name or URI from this execution.",
+			                    "type": "string"
 			                  },
 			                  "ref": {
 			                    "type": "string",
@@ -201,7 +203,8 @@ public class CodexOutputSchemaProvider {
 			                "MEDIUM",
 			                "HIGH",
 			                "CRITICAL"
-			              ]
+			              ],
+			              "type": "string"
 			            },
 			            "risk": {
 			              "enum": [
@@ -209,7 +212,8 @@ public class CodexOutputSchemaProvider {
 			                "MEDIUM",
 			                "HIGH",
 			                "CRITICAL"
-			              ]
+			              ],
+			              "type": "string"
 			            },
 			            "benefit": {
 			              "enum": [
@@ -217,7 +221,8 @@ public class CodexOutputSchemaProvider {
 			                "MEDIUM",
 			                "HIGH",
 			                "CRITICAL"
-			              ]
+			              ],
+			              "type": "string"
 			            },
 			            "scope": {
 			              "type": "array",
@@ -235,7 +240,8 @@ public class CodexOutputSchemaProvider {
 			              "enum": [
 			                "READ_ONLY",
 			                "READ_WRITE"
-			              ]
+			              ],
+			              "type": "string"
 			            },
 			            "approvalRequired": {
 			              "type": "boolean"
@@ -260,7 +266,8 @@ public class CodexOutputSchemaProvider {
 			                      "ARTIFACT",
 			                      "SOURCE_FILE"
 			                    ],
-			                    "description": "Use SOURCE_FILE for a current-workspace relative path, or ARTIFACT for a stable artifact name or URI from this execution."
+			                    "description": "Use SOURCE_FILE for a current-workspace relative path, or ARTIFACT for a stable artifact name or URI from this execution.",
+			                    "type": "string"
 			                  },
 			                  "ref": {
 			                    "type": "string",
@@ -354,7 +361,8 @@ public class CodexOutputSchemaProvider {
 			                  "enum": [
 			                    "READ_ONLY",
 			                    "READ_WRITE"
-			                  ]
+			                  ],
+			                  "type": "string"
 			                },
 			                "approvalRequired": {
 			                  "type": "boolean"
@@ -364,7 +372,8 @@ public class CodexOutputSchemaProvider {
 			                    "SMALL",
 			                    "MEDIUM",
 			                    "LARGE"
-			                  ]
+			                  ],
+			                  "type": "string"
 			                }
 			              }
 			            }
