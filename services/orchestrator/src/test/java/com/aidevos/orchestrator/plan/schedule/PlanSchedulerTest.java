@@ -1325,6 +1325,96 @@ class PlanSchedulerTest {
 		verify(toolService, never()).execute(any());
 	}
 
+	/** FIX-READ-WRITE-EXECUTION-WORKSPACE-PREPARATION-V1：
+	 * READ_WRITE PlanRun 在任何 STEP_ATTEMPT_STARTED 之前必须先准备好
+	 * execution workspace（ensureReady 被调用），首个 TOOL_STEP 才能执行。 */
+	@Test
+	void readWriteRunPreparesExecutionWorkspaceBeforeFirstToolStep() {
+		ToolExecutionService toolService = mock(ToolExecutionService.class);
+		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
+			DeterministicTool.SEARCH, true, 0, "search output content", null, 5, null));
+		ExecutionWorkspaceService workspaceService = mock(ExecutionWorkspaceService.class);
+		when(workspaceService.findByTaskId("request-1")).thenReturn(new ExecutionWorkspace(
+			"ws-1", "request-1", "proj-1", "w-1",
+			"/home/administrator/workspace/ai-dev-os",
+			"/tmp/ai-dev-os-worktrees/task-request-1",
+			"git-worktree", ExecutionWorkspaceStatus.READY, "base-rev", NOW, NOW));
+		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
+		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
+			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
+		scheduler.setToolExecutionService(toolService);
+		scheduler.setExecutionWorkspaceService(workspaceService);
+		scheduler.setExecutionRecordRepository(new InMemoryExecutionRecordRepository());
+
+		Plan plan = planWithMetadata(
+			List.of(preAiToolStep("tool", "search-results", "search.results")),
+			List.of(), Map.of("executionMode", "READ_WRITE"));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+		scheduler.reconcile();
+
+		verify(workspaceService, times(1)).ensureReady(any());
+		assertEquals(StepRunStatus.SUCCESS, run.getSteps().getFirst().getStatus());
+	}
+
+	/** FIX-READ-WRITE-EXECUTION-WORKSPACE-PREPARATION-V1：
+	 * workspace 准备失败必须 fail-closed：PlanRun FAILED，任何 step 不得被调度。 */
+	@Test
+	void readWriteRunFailsClosedWhenWorkspacePreparationFails() {
+		ToolExecutionService toolService = mock(ToolExecutionService.class);
+		ExecutionWorkspaceService workspaceService = mock(ExecutionWorkspaceService.class);
+		doThrow(new IllegalStateException("worktree create failed"))
+			.when(workspaceService).ensureReady(any());
+		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
+		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
+			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
+		scheduler.setToolExecutionService(toolService);
+		scheduler.setExecutionWorkspaceService(workspaceService);
+		scheduler.setExecutionRecordRepository(new InMemoryExecutionRecordRepository());
+
+		Plan plan = planWithMetadata(
+			List.of(preAiToolStep("tool", "search-results", "search.results")),
+			List.of(), Map.of("executionMode", "READ_WRITE"));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+
+		assertEquals(PlanRunStatus.FAILED, run.getStatus());
+		assertTrue(run.getError().contains("worktree create failed"),
+			"PlanRun error 必须包含 workspace 准备失败原因，实际=" + run.getError());
+		assertEquals(StepRunStatus.PENDING, run.getSteps().getFirst().getStatus(),
+			"workspace 准备失败时任何 step 都不得被调度");
+		verify(toolService, never()).execute(any());
+	}
+
+	/** FIX-READ-WRITE-EXECUTION-WORKSPACE-PREPARATION-V1：
+	 * READ_ONLY run 不得触发 execution workspace 准备（语义不变）。 */
+	@Test
+	void readOnlyRunDoesNotPrepareExecutionWorkspace() {
+		ToolExecutionService toolService = mock(ToolExecutionService.class);
+		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
+			DeterministicTool.SEARCH, true, 0, "search output content", null, 5, null));
+		ExecutionWorkspaceService workspaceService = mock(ExecutionWorkspaceService.class);
+		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
+		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
+			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
+		scheduler.setToolExecutionService(toolService);
+		scheduler.setExecutionWorkspaceService(workspaceService);
+		scheduler.setExecutionRecordRepository(new InMemoryExecutionRecordRepository());
+
+		Plan plan = planWithMetadata(
+			List.of(preAiToolStep("tool", "search-results", "search.results")),
+			List.of(), Map.of("executionMode", "READ_ONLY"));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+		scheduler.reconcile();
+
+		verify(workspaceService, never()).ensureReady(any());
+		assertEquals(StepRunStatus.SUCCESS, run.getSteps().getFirst().getStatus());
+	}
+
 	private Plan planWithMetadata(List<PlanStep> steps, List<Dependency> dependencies,
 			Map<String, Object> plannerMetadata) {
 		return new Plan("plan-1", 1, "Execute plan", PlanStatus.DRAFT, steps, dependencies,

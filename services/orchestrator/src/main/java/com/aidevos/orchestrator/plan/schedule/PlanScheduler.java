@@ -19,6 +19,7 @@ import com.aidevos.orchestrator.approval.ApprovalStatus;
 import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.audit.EventType;
 import com.aidevos.orchestrator.execution.ExecutionBudget;
+import com.aidevos.orchestrator.execution.ExecutionContext;
 import com.aidevos.orchestrator.execution.ExecutionLimits;
 import com.aidevos.orchestrator.execution.ExecutionRecordRepository;
 import com.aidevos.orchestrator.execution.ExecutionStateRepository;
@@ -609,6 +610,13 @@ public class PlanScheduler {
 			run.markSuccess(Instant.now(clock));
 			return;
 		}
+		try {
+			prepareExecutionWorkspace(run);
+		}
+		catch (RuntimeException exception) {
+			run.markFailed(errorMessage(exception), Instant.now(clock));
+			return;
+		}
 		String exceeded = exceededLimit(run);
 		if (exceeded != null) {
 			RunExecutionState state = executionState(run);
@@ -1060,6 +1068,36 @@ public class PlanScheduler {
 			return Map.of();
 		}
 		return run.getPlan().snapshot().plannerMetadata();
+	}
+
+	/**
+	 * FIX-READ-WRITE-EXECUTION-WORKSPACE-PREPARATION-V1：
+	 * READ_WRITE PlanRun 在调度任何 Step（STEP_ATTEMPT_STARTED）之前统一创建并确认
+	 * 隔离 execution workspace（git worktree）。ensureReady() 幂等——已存在 READY
+	 * worktree 时直接复用，保证 TOOL_STEP / AI_STEP / 验证步骤始终使用同一个
+	 * worktree，且绝不回退 source workspace。创建失败 fail-closed：抛异常由
+	 * advance() 捕获并将 PlanRun 标记 FAILED。READ_ONLY run 不触发任何准备。
+	 */
+	private void prepareExecutionWorkspace(PlanRun run) {
+		if (executionWorkspaceService == null) {
+			return;
+		}
+		Object mode = plannerMetadata(run).get("executionMode");
+		if (!"READ_WRITE".equals(mode)) {
+			return;
+		}
+		String taskId = run.getOriginalTaskId();
+		if (taskId == null || taskId.isBlank()) {
+			throw new IllegalStateException(
+				"READ_WRITE plan run has no original task id: " + run.getId());
+		}
+		ExecutionContext context = new ExecutionContext();
+		context.setTaskId(taskId);
+		context.setProjectId(metadataString(run, "projectId"));
+		context.setJobId(run.getId());
+		context.setParameters(Map.of("executionMode", "READ_WRITE"));
+		context.getMetadata().putAll(plannerMetadata(run));
+		executionWorkspaceService.ensureReady(context);
 	}
 
 	private String workspacePath(PlanRun run) {
