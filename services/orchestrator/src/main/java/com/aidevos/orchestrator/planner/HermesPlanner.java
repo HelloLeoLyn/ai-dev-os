@@ -101,12 +101,142 @@ public class HermesPlanner implements Planner {
 				"READ_WRITE code-change plan requires at least one AI_STEP / workspace-change "
 					+ "step; refusing to generate a pure-tool plan");
 		}
+		enforceToolAiArtifactContract(draft.steps(), readWrite(request));
+	}
+
+	/**
+	 * TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：fail-closed —— READ_WRITE mixed plan 中若存在
+	 * PRE_AI_TOOL（声明了 expectedArtifacts），则 AI_CHANGE 必须通过 inputArtifacts 消费
+	 * 其全部 artifact；否则拒绝生成“表面顺序正确、实际 artifact 未传递”的 Plan。
+	 */
+	static void enforceToolAiArtifactContract(List<PlanStep> steps, boolean readWrite) {
+		if (!readWrite) {
+			return;
+		}
+		List<String> preAiIds = steps.stream()
+			.filter(step -> step.executionType() == StepExecutionType.TOOL_STEP)
+			.filter(step -> !step.expectedArtifacts().isEmpty())
+			.map(PlanStep::id)
+			.toList();
+		if (preAiIds.isEmpty()) {
+			return;
+		}
+		java.util.Set<String> consumed = new java.util.HashSet<>();
+		steps.stream()
+			.filter(step -> step.executionType() == StepExecutionType.AI_STEP)
+			.flatMap(step -> step.inputArtifacts().stream())
+			.map(ArtifactReference::fromStepId)
+			.forEach(consumed::add);
+		if (!consumed.containsAll(preAiIds)) {
+			throw new IllegalStateException(
+				"READ_WRITE mixed plan has PRE_AI tools whose artifacts are not consumed "
+					+ "by AI_CHANGE; refusing to generate a broken handoff plan");
+		}
+	}
+
+	private static boolean readWrite(PlanningRequest request) {
+		return "READ_WRITE".equals(request.metadata().get("executionMode"));
+	}
+
+	/**
+	 * TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：READ_WRITE mixed plan 按执行阶段重排。
+	 * 阶段顺序：PRE_AI_TOOL → AI_CHANGE → POST_AI_TOOL → 其他（HUMAN_GATE 等原序）。
+	 * 同一阶段内保持 classifier 原有顺序。纯 READ_ONLY / 纯 TOOL / 纯 AI plan 不重排（回归安全）。
+	 */
+	private List<NaturalGoalClassifier.StepIntent> orderByExecutionPhase(
+			PlanningRequest request, List<NaturalGoalClassifier.StepIntent> intents,
+			boolean readWrite) {
+		if (!readWrite) {
+			return intents;
+		}
+		boolean hasAi = intents.stream().anyMatch(intent -> intent.kind()
+			== NaturalGoalClassifier.Kind.AI);
+		boolean hasTool = intents.stream().anyMatch(intent -> intent.kind()
+			== NaturalGoalClassifier.Kind.TOOL);
+		// 纯 AI / 纯 TOOL plan 不重排；只有 READ_WRITE 且 AI+TOOL 并存（mixed）才按阶段排序。
+		if (!hasAi || !hasTool) {
+			return intents;
+		}
+		List<NaturalGoalClassifier.StepIntent> preAi = new java.util.ArrayList<>();
+		List<NaturalGoalClassifier.StepIntent> ai = new java.util.ArrayList<>();
+		List<NaturalGoalClassifier.StepIntent> postAi = new java.util.ArrayList<>();
+		List<NaturalGoalClassifier.StepIntent> other = new java.util.ArrayList<>();
+		for (NaturalGoalClassifier.StepIntent intent : intents) {
+			if (intent.kind() == NaturalGoalClassifier.Kind.AI) {
+				ai.add(intent);
+			}
+			else if (isPreAiTool(intent)) {
+				preAi.add(intent);
+			}
+			else if (isPostAiTool(intent)) {
+				postAi.add(intent);
+			}
+			else {
+				other.add(intent);
+			}
+		}
+		List<NaturalGoalClassifier.StepIntent> ordered = new java.util.ArrayList<>();
+		ordered.addAll(preAi);
+		ordered.addAll(ai);
+		ordered.addAll(postAi);
+		ordered.addAll(other);
+		return ordered;
+	}
+
+	/** PRE_AI_TOOL：代码导航/上下文准备类工具（search/find/fs.read/fs.list/fs.exists）。 */
+	private static boolean isPreAiTool(NaturalGoalClassifier.StepIntent intent) {
+		if (intent.kind() != NaturalGoalClassifier.Kind.TOOL) {
+			return false;
+		}
+		if ("search".equals(intent.toolName())) {
+			return "search".equals(intent.command()) || "find".equals(intent.command());
+		}
+		if ("fs".equals(intent.toolName())) {
+			return "read".equals(intent.command()) || "list".equals(intent.command())
+				|| "exists".equals(intent.command());
+		}
+		return false;
+	}
+
+	/** POST_AI_TOOL：修改后验证类工具（compile/test/build/diff_check 等明确验证动作）。 */
+	private static boolean isPostAiTool(NaturalGoalClassifier.StepIntent intent) {
+		if (intent.kind() != NaturalGoalClassifier.Kind.TOOL) {
+			return false;
+		}
+		if ("maven".equals(intent.toolName()) || "npm".equals(intent.toolName())
+				|| "pnpm".equals(intent.toolName())) {
+			return "compile".equals(intent.command()) || "test".equals(intent.command())
+				|| "build".equals(intent.command());
+		}
+		if ("validation".equals(intent.toolName())) {
+			return "diff_check".equals(intent.command());
+		}
+		return false;
+	}
+
+	/**
+	 * TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：PRE_AI_TOOL 的 producer artifact 声明。
+	 * 名称遵循最小约定：search→search-results、fs.read→source-context，其余按 tool.command。
+	 */
+	private static ExpectedArtifact preAiExpectedArtifact(NaturalGoalClassifier.StepIntent intent) {
+		if ("search".equals(intent.toolName()) && "search".equals(intent.command())) {
+			return new ExpectedArtifact("search-results", "search.results", "text/plain", true, 1);
+		}
+		if ("fs".equals(intent.toolName()) && "read".equals(intent.command())) {
+			return new ExpectedArtifact("source-context", "source.context", "text/plain", true, 1);
+		}
+		return new ExpectedArtifact(intent.toolName() + "-" + intent.command(),
+			intent.toolName() + "." + intent.command(), "text/plain", true, 1);
 	}
 
 	/**
 	 * Builds a classified plan from the natural language step intents: an AI
 	 * code step (when the goal implies code changes), deterministic tool steps
 	 * and human gates in occurrence order. Tool steps never submit an AI job.
+	 * TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：READ_WRITE mixed plans are re-ordered by
+	 * execution phase (PRE_AI_TOOL → AI_CHANGE → POST_AI_TOOL → SYSTEM) instead
+	 * of goal keyword order, and PRE_AI tools declare expected artifacts that
+	 * the AI change step consumes via inputArtifacts (producer/consumer contract).
 	 */
 	private PlanDraft naturalPlan(PlanningRequest request,
 			List<NaturalGoalClassifier.StepIntent> intents) {
@@ -127,7 +257,14 @@ public class HermesPlanner implements Planner {
 		List<Dependency> dependencies = new java.util.ArrayList<>();
 		String previousId = null;
 		int index = 1;
-		for (NaturalGoalClassifier.StepIntent intent : intents) {
+		// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：READ_WRITE mixed plan 按执行阶段重排，
+		// 不依赖 goal 中关键词出现顺序（AI intent 在开头时不再把 AI_STEP 排最前）。
+		List<NaturalGoalClassifier.StepIntent> orderedIntents = orderByExecutionPhase(
+			request, intents, readWrite);
+		// PRE_AI 步骤已声明的 artifact（producer 侧），AI_CHANGE 通过 inputArtifacts 消费。
+		List<ArtifactReference> preAiArtifacts = new java.util.ArrayList<>();
+		List<String> preAiStepIds = new java.util.ArrayList<>();
+		for (NaturalGoalClassifier.StepIntent intent : orderedIntents) {
 			String id = "step-" + index;
 			// SELF-HOSTING-GATE-BLOCKER-02-FIX：Execution/Validation 职责分离——
 			// 普通 coding goal 提到测试但无显式测试类时，不生成必然被 Scheduler
@@ -146,9 +283,13 @@ public class HermesPlanner implements Planner {
 					List<ExpectedArtifact> aiArtifacts = readWrite ? coderExpectedArtifacts()
 						: List.of(new ExpectedArtifact("result", "result", "application/json",
 							true, 1));
+					// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：AI_CHANGE 声明消费前序 PRE_AI 工具产物
+					// （producer/consumer contract）。纯 READ_ONLY 或纯 AI plan 保持 inputArtifacts 为空。
+					List<ArtifactReference> aiInputs = readWrite
+						? List.copyOf(preAiArtifacts) : List.of();
 					yield new PlanStep(id, "Modify code", request.goal(),
 						StepStatus.PLANNED, coder, aiParameters,
-						List.of(), null, null, Map.of(), aiArtifacts,
+						aiInputs, null, null, Map.of(), aiArtifacts,
 						RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, readWrite,
 						StepExecutionType.AI_STEP);
 				}
@@ -194,16 +335,27 @@ public class HermesPlanner implements Planner {
 								"find requires an explicit filename pattern in the goal"));
 						toolArgs.put("args", List.of("find", pattern));
 					}
-					// TOOL-FIRST-ROUTING-V1：HTTP_HEALTH 需要显式 URL，提取不到时 fail closed。
+					// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：HTTP_HEALTH 需要显式 URL，提取不到时 fail closed。
 					if ("http".equals(intent.toolName()) && "health".equals(intent.command())) {
 						String url = NaturalGoalClassifier.extractUrl(request.goal())
 							.orElseThrow(() -> new IllegalArgumentException(
 								"http health requires an explicit URL in the goal"));
 						toolArgs.put("url", url);
 					}
+					// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：PRE_AI_TOOL 声明 producer artifact，
+					// 供 AI_CHANGE 通过 inputArtifacts 消费（search.results / source.context）。
+					boolean preAi = isPreAiTool(intent);
+					List<ExpectedArtifact> toolArtifacts = preAi
+						? List.of(preAiExpectedArtifact(intent)) : List.of();
+					if (preAi) {
+						preAiArtifacts.add(new ArtifactReference(id,
+							toolArtifacts.get(0).type(), toolArtifacts.get(0).name(),
+							toolArtifacts.get(0).name(), true));
+						preAiStepIds.add(id);
+					}
 					yield new PlanStep(id, stepTitle(intent), stepTitle(intent),
 						StepStatus.PLANNED, coder, Map.copyOf(toolParameters), List.of(),
-						"deterministic", intent.toolName(), toolArgs, List.of(),
+						"deterministic", intent.toolName(), toolArgs, toolArtifacts,
 						RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
 						StepExecutionType.TOOL_STEP);
 				}
@@ -213,6 +365,14 @@ public class HermesPlanner implements Planner {
 					FailurePolicy.STOP_PLAN, false, null, false,
 					StepExecutionType.HUMAN_GATE);
 			};
+			// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：AI_CHANGE 必须显式依赖所有 PRE_AI_TOOL
+			// （PlanValidator 要求 inputArtifacts 引用对应的 dependency 边，且 AI 需要
+			// 在 PRE_AI 成功后才能消费其 artifact）。保持链式依赖不变。
+			if (step.executionType() == StepExecutionType.AI_STEP && !preAiStepIds.isEmpty()) {
+				for (String preAiStepId : preAiStepIds) {
+					dependencies.add(new Dependency(preAiStepId, id, true));
+				}
+			}
 			if (previousId != null) {
 				dependencies.add(new Dependency(previousId, id, false));
 			}

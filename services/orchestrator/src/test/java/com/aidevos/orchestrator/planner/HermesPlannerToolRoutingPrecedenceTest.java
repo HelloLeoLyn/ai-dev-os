@@ -6,12 +6,20 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import com.aidevos.orchestrator.plan.AgentAssignment;
+import com.aidevos.orchestrator.plan.ArtifactReference;
+import com.aidevos.orchestrator.plan.Dependency;
+import com.aidevos.orchestrator.plan.ExpectedArtifact;
+import com.aidevos.orchestrator.plan.FailurePolicy;
 import com.aidevos.orchestrator.plan.PlanSnapshot;
 import com.aidevos.orchestrator.plan.PlanStep;
+import com.aidevos.orchestrator.plan.RetryPolicy;
 import com.aidevos.orchestrator.plan.StepExecutionType;
+import com.aidevos.orchestrator.plan.StepStatus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -181,5 +189,201 @@ class HermesPlannerToolRoutingPrecedenceTest {
 			"纯 deterministic READ_ONLY 不得产生 AI_STEP");
 		assertTrue(draft.steps().stream().anyMatch(s -> isToolStep(s, "git", "branch")),
 			"git branch 仍应保持 TOOL_STEP");
+	}
+
+	// ==================== TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：阶段排序 + artifact contract ====================
+
+	/** 场景 1：goal 关键词顺序不影响执行顺序 —— AI intent 在开头也必须排在 search/read 之后。 */
+	@Test
+	void mixedGoalOrderedByExecutionPhaseNotKeywordOrder() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"修改错误提示，搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，然后编译和 git diff --check"));
+
+		List<String> order = draft.steps().stream()
+			.map(step -> step.executionType() + ":" + step.toolName() + ":"
+				+ (step.toolArguments().get("command") == null ? "" : step.toolArguments().get("command")))
+			.toList();
+		assertEquals(List.of(
+				"TOOL_STEP:search:search",
+				"TOOL_STEP:fs:read",
+				"AI_STEP:null:",
+				"TOOL_STEP:maven:compile",
+				"TOOL_STEP:validation:diff_check",
+				"SYSTEM_STEP:null:"),
+			order, "mixed plan 必须按 Search→Read→Modify→Compile→DiffCheck→bookkeeping 排序");
+	}
+
+	/** 场景 2：Search/Read 的 expectedArtifacts 非空（producer contract）。 */
+	@Test
+	void preAiToolsDeclareExpectedArtifacts() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"修改错误提示，搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，然后编译"));
+
+		PlanStep search = draft.steps().stream()
+			.filter(s -> isToolStep(s, "search", "search")).findFirst().orElseThrow();
+		assertFalse(search.expectedArtifacts().isEmpty(), "search 必须声明 expectedArtifacts");
+		assertEquals("search-results", search.expectedArtifacts().getFirst().type());
+
+		PlanStep read = draft.steps().stream()
+			.filter(s -> isToolStep(s, "fs", "read")).findFirst().orElseThrow();
+		assertFalse(read.expectedArtifacts().isEmpty(), "fs.read 必须声明 expectedArtifacts");
+		assertEquals("source-context", read.expectedArtifacts().getFirst().type());
+	}
+
+	/** 场景 3：AI Modify.inputArtifacts 包含 PRE_AI 工具的 artifacts（consumer contract）。 */
+	@Test
+	void aiChangeDeclaresPreAiInputArtifacts() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"修改错误提示，搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，然后编译"));
+
+		PlanStep ai = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		List<String> fromSteps = ai.inputArtifacts().stream()
+			.map(ArtifactReference::fromStepId).toList();
+		List<String> preAiIds = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP)
+			.filter(s -> !s.expectedArtifacts().isEmpty())
+			.map(PlanStep::id).toList();
+		assertTrue(fromSteps.containsAll(preAiIds),
+			"AI_CHANGE inputArtifacts 必须引用全部 PRE_AI 工具步骤: " + fromSteps + " vs " + preAiIds);
+	}
+
+	/** 场景 4：AI 修改 step 的 dependencies 指向 PRE_AI steps（required=true）。 */
+	@Test
+	void aiChangeDependsOnPreAiSteps() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"修改错误提示，搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，然后编译"));
+
+		PlanStep ai = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		List<String> preAiIds = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP)
+			.filter(s -> !s.expectedArtifacts().isEmpty())
+			.map(PlanStep::id).toList();
+		for (String preAiId : preAiIds) {
+			assertTrue(draft.dependencies().contains(
+				new com.aidevos.orchestrator.plan.Dependency(preAiId, ai.id(), true)),
+				"AI_CHANGE 必须有到 PRE_AI " + preAiId + " 的 required dependency");
+		}
+	}
+
+	/** 场景 5+6：Compile / diff_check 依赖在 AI 修改之后（顺序保证 + 链式依赖）。 */
+	@Test
+	void postAiValidationOrderedAfterAiChange() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"修改错误提示，搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，然后编译和 git diff --check"));
+
+		List<PlanStep> steps = draft.steps();
+		int aiIndex = -1;
+		for (int i = 0; i < steps.size(); i++) {
+			if (steps.get(i).executionType() == StepExecutionType.AI_STEP) {
+				aiIndex = i;
+				break;
+			}
+		}
+		assertTrue(aiIndex >= 0, "必须存在 AI_STEP");
+		for (int i = aiIndex + 1; i < steps.size(); i++) {
+			if (steps.get(i).executionType() == StepExecutionType.TOOL_STEP) {
+				String command = String.valueOf(steps.get(i).toolArguments().get("command"));
+				assertTrue(List.of("compile", "diff_check").contains(command),
+					"AI 之后的 TOOL_STEP 只能是 POST_AI validation: " + command);
+			}
+		}
+	}
+
+	/** 场景 7：纯 READ_ONLY Tool plan 行为不变（顺序 = intent 顺序，无 AI）。 */
+	@Test
+	void pureReadOnlyToolPlanUnchanged() {
+		PlanningRequest request = new PlanningRequest("task-x",
+			"搜索 ToolExecutionService 并读取 execution/tool/ToolExecutionService.java",
+			HermesPlanner.NAME, null, "prompt-v1", Map.of(), snapshot(),
+			Map.of("executionMode", "READ_ONLY"));
+
+		PlanDraft draft = planner.plan(request);
+
+		assertEquals(List.of("TOOL_STEP", "TOOL_STEP", "SYSTEM_STEP"),
+			draft.steps().stream().map(s -> s.executionType().name()).toList(),
+			"纯 READ_ONLY Tool plan 必须保持 search→read→bookkeeping（无 AI_STEP、无重排）");
+	}
+
+	/** 场景 8：纯 AI READ_WRITE plan 行为不变（单 AI_STEP + bookkeeping）。 */
+	@Test
+	void pureAiReadWritePlanUnchanged() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"修复 UserService 的导入错误"));
+
+		assertEquals(List.of("AI_STEP", "SYSTEM_STEP"),
+			draft.steps().stream().map(s -> s.executionType().name()).toList(),
+			"纯 AI READ_WRITE plan 保持 AI_STEP→bookkeeping");
+		assertTrue(draft.steps().getFirst().requiresWorkspaceChange());
+	}
+
+	/** 场景 9：只有 post-validation tool + AI → AI 在前，validation 在后。 */
+	@Test
+	void postValidationOnlyOrderedAfterAi() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"修复 UserService 的导入错误，然后编译"));
+
+		assertEquals(List.of("AI_STEP", "TOOL_STEP", "SYSTEM_STEP"),
+			draft.steps().stream().map(s -> s.executionType().name()).toList(),
+			"只有 POST_AI tool 时 AI 必须在 validation 之前");
+	}
+
+	/** 场景 10：fail-closed —— PRE_AI 有 artifact 但 AI_CHANGE 不消费 → 拒绝生成。 */
+	@Test
+	void failClosedWhenPreAiArtifactNotConsumed() {
+		PlanStep search = new PlanStep("step-1", "Search", "Search",
+			StepStatus.PLANNED, new AgentAssignment("coder", List.of("coding"), List.of()),
+			Map.of(), List.of(), "deterministic", "search",
+			Map.of("command", "search", "args", List.of("search", "ToolExecutionService")),
+			List.of(new ExpectedArtifact("search-results", "search.results", "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
+			StepExecutionType.TOOL_STEP);
+		PlanStep ai = new PlanStep("step-2", "Modify code", "Modify",
+			StepStatus.PLANNED, new AgentAssignment("coder", List.of("coding"), List.of()),
+			Map.of("sandbox", "workspace-write"), List.of(), null, null, Map.of(),
+			List.of(new ExpectedArtifact("git-diff", "changes.patch", "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, true,
+			StepExecutionType.AI_STEP);
+
+		IllegalStateException error = assertThrows(IllegalStateException.class, () ->
+			HermesPlanner.enforceToolAiArtifactContract(List.of(search, ai), true),
+			"PRE_AI 产物未被 AI_CHANGE 消费时必须 fail-closed");
+		assertTrue(error.getMessage().contains("not consumed"), error.getMessage());
+	}
+
+	/** 场景 10b：消费完整时 fail-closed 不触发。 */
+	@Test
+	void failClosedPassesWhenContractSatisfied() {
+		PlanStep search = new PlanStep("step-1", "Search", "Search",
+			StepStatus.PLANNED, new AgentAssignment("coder", List.of("coding"), List.of()),
+			Map.of(), List.of(), "deterministic", "search",
+			Map.of("command", "search", "args", List.of("search", "ToolExecutionService")),
+			List.of(new ExpectedArtifact("search-results", "search.results", "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
+			StepExecutionType.TOOL_STEP);
+		PlanStep ai = new PlanStep("step-2", "Modify code", "Modify",
+			StepStatus.PLANNED, new AgentAssignment("coder", List.of("coding"), List.of()),
+			Map.of("sandbox", "workspace-write"),
+			List.of(new ArtifactReference("step-1", "search-results", "search.results",
+				"search.results", true)),
+			null, null, Map.of(),
+			List.of(new ExpectedArtifact("git-diff", "changes.patch", "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, true,
+			StepExecutionType.AI_STEP);
+
+		HermesPlanner.enforceToolAiArtifactContract(List.of(search, ai), true);
+	}
+
+	/** 场景 11：project-analysis / Tool-first routing 不回归。 */
+	@Test
+	void projectAnalysisRoutingUnaffected() {
+		PlanDraft draft = planner.plan(readOnlyProjectAnalysis(
+			"分析项目结构"));
+
+		assertTrue(draft.steps().stream().anyMatch(s -> "analyze-project".equals(s.id())),
+			"纯分析 goal 保持 project-analysis 行为");
 	}
 }

@@ -1464,4 +1464,224 @@ class PlanSchedulerTest {
 		verify(jobService, never()).submit(any(), any());
 		assertEquals(StepRunStatus.SUCCESS, run.getSteps().get(1).getStatus());
 	}
+
+	// ==================== TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：resolveInputs ExecutionRecord fallback ====================
+
+	private PlanStep preAiToolStep(String id, String artifactType, String artifactName) {
+		return new PlanStep(id, "Search", "Search", StepStatus.PLANNED,
+			new AgentAssignment("coder", List.of("coding"), List.of()), Map.of(),
+			List.of(), "deterministic", "search",
+			Map.of("command", "search", "args", List.of("search", "ToolExecutionService")),
+			List.of(new ExpectedArtifact(artifactType, artifactName, "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
+			StepExecutionType.TOOL_STEP);
+	}
+
+	private PlanStep aiConsumerStep(String id, String sourceStepId, String artifactType,
+			String artifactName) {
+		return new PlanStep(id, "Modify code", "Modify code", StepStatus.PLANNED,
+			new AgentAssignment("coder", List.of("coding", "git"), List.of()),
+			Map.of("sandbox", "workspace-write"),
+			List.of(new ArtifactReference(sourceStepId, artifactType, artifactName,
+				artifactName, true)),
+			null, null, Map.of(),
+			List.of(new ExpectedArtifact("git-diff", "changes.patch", "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, true,
+			StepExecutionType.AI_STEP);
+	}
+
+	/** 核心：TOOL_STEP 成功且无 job，AI_STEP 通过 ExecutionRecord.output fallback 收到真实 Tool 输出。 */
+	@Test
+	void toolStepOutputFallsBackToExecutionRecordForAiInput() {
+		ToolExecutionService toolService = mock(ToolExecutionService.class);
+		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
+		scheduler.setToolExecutionService(toolService);
+		scheduler.setExecutionRecordRepository(records);
+		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
+			DeterministicTool.SEARCH, true, 0, "search output content", null, 5, null));
+
+		Plan plan = plan(List.of(preAiToolStep("tool", "search-results", "search.results"),
+			aiConsumerStep("ai", "tool", "search-results", "search.results")),
+			List.of(new Dependency("tool", "ai", true)));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+		scheduler.reconcile();
+		scheduler.reconcile();
+
+		assertEquals(StepRunStatus.SUCCESS, run.getSteps().get(0).getStatus());
+		assertEquals(1, submissions.size(), "只有 AI step 被 submit（TOOL_STEP 走 deterministic 无 job）");
+		Map<?, ?> inputs = (Map<?, ?>) submissions.get(0).getParameters().get("inputs");
+		assertTrue(inputs != null && inputs.containsKey("search.results"),
+			"AI inputs 必须包含 search.results，实际=" + inputs);
+		Map<?, ?> artifact = (Map<?, ?>) inputs.get("search.results");
+		assertEquals("search output content", artifact.get("content"));
+		assertEquals("tool", artifact.get("fromStepId"));
+		assertEquals("search-results", artifact.get("type"));
+		assertEquals("search.results", artifact.get("name"));
+	}
+
+	/** 失败 1：sourceJob=null 且 ExecutionRecord 也不存在 → required artifact fail-closed。 */
+	@Test
+	void requiredArtifactFailsClosedWhenNoJobAndNoRecord() {
+		ToolExecutionService toolService = mock(ToolExecutionService.class);
+		scheduler.setToolExecutionService(toolService);
+		// 不设置 executionRecordRepository → fallback 无法查询 → required artifact 必须失败
+		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
+			DeterministicTool.SEARCH, true, 0, "output", null, 5, null));
+
+		Plan plan = plan(List.of(preAiToolStep("tool", "search-results", "search.results"),
+			aiConsumerStep("ai", "tool", "search-results", "search.results")),
+			List.of(new Dependency("tool", "ai", true)));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+		scheduler.reconcile();
+		scheduler.reconcile();
+
+		assertEquals(StepRunStatus.SUCCESS, run.getSteps().get(0).getStatus());
+		assertEquals(StepRunStatus.FAILED, run.getSteps().get(1).getStatus());
+		assertTrue(run.getSteps().get(1).getError().contains("Required input artifact is unavailable"),
+			"required artifact 必须 fail-closed，实际=" + run.getSteps().get(1).getError());
+	}
+
+	/** 失败 2：ExecutionRecord 存在但 output 为空 → required artifact fail-closed。 */
+	@Test
+	void requiredArtifactFailsClosedWhenRecordOutputBlank() {
+		ToolExecutionService toolService = mock(ToolExecutionService.class);
+		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
+		scheduler.setToolExecutionService(toolService);
+		scheduler.setExecutionRecordRepository(records);
+		// TOOL_STEP 成功但 output 为空字符串 → record.output 为空 → fallback 过滤掉
+		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
+			DeterministicTool.SEARCH, true, 0, "", null, 5, null));
+
+		Plan plan = plan(List.of(preAiToolStep("tool", "search-results", "search.results"),
+			aiConsumerStep("ai", "tool", "search-results", "search.results")),
+			List.of(new Dependency("tool", "ai", true)));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+		scheduler.reconcile();
+		scheduler.reconcile();
+
+		assertEquals(StepRunStatus.SUCCESS, run.getSteps().get(0).getStatus());
+		assertEquals(StepRunStatus.FAILED, run.getSteps().get(1).getStatus());
+		assertTrue(run.getSteps().get(1).getError().contains("Required input artifact is unavailable"),
+			"output 为空的 record 不得满足 required artifact，实际=" + run.getSteps().get(1).getError());
+	}
+
+	/** 失败 3：taskId 不匹配的 ExecutionRecord 不得被消费（不误用其他 Task 的结果）。 */
+	@Test
+	void fallbackDoesNotConsumeRecordFromOtherTask() {
+		ToolExecutionService toolService = mock(ToolExecutionService.class);
+		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
+		scheduler.setToolExecutionService(toolService);
+		scheduler.setExecutionRecordRepository(records);
+		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
+			DeterministicTool.SEARCH, true, 0, "correct output", null, 5, null));
+
+		// 预置一个 taskId 不匹配的 record（stepRunId 匹配也无法满足，taskId 必须一致）
+		ExecutionRecord otherTask = new ExecutionRecord();
+		otherTask.setId("other-task-record");
+		otherTask.setTaskId("other-task");
+		otherTask.setStepRunId("run-1:step:tool");
+		otherTask.setOutput("WRONG CONTENT");
+		otherTask.setExecutionType("TOOL_STEP");
+		otherTask.setStatus("SUCCESS");
+		records.save(otherTask);
+
+		Plan plan = plan(List.of(preAiToolStep("tool", "search-results", "search.results"),
+			aiConsumerStep("ai", "tool", "search-results", "search.results")),
+			List.of(new Dependency("tool", "ai", true)));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+		scheduler.reconcile();
+		scheduler.reconcile();
+
+		Map<?, ?> inputs = (Map<?, ?>) submissions.get(0).getParameters().get("inputs");
+		Map<?, ?> artifact = (Map<?, ?>) inputs.get("search.results");
+		assertEquals("correct output", artifact.get("content"),
+			"必须使用本 Task 的 record，不得误消费其他 Task 的 output");
+	}
+
+	/** 失败 4：stepRunId 不匹配的 ExecutionRecord 不得被绑定（不误用其他 step 的结果）。 */
+	@Test
+	void fallbackDoesNotBindRecordFromOtherStep() {
+		ToolExecutionService toolService = mock(ToolExecutionService.class);
+		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
+		scheduler.setToolExecutionService(toolService);
+		scheduler.setExecutionRecordRepository(records);
+		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
+			DeterministicTool.SEARCH, true, 0, "correct output", null, 5, null));
+
+		// 预置一个 stepRunId 不匹配的 record（taskId 相同也不满足，stepRunId 必须一致）
+		ExecutionRecord otherStep = new ExecutionRecord();
+		otherStep.setId("other-step-record");
+		otherStep.setTaskId("request-1");
+		otherStep.setStepRunId("run-1:step:other-step");
+		otherStep.setOutput("WRONG CONTENT");
+		otherStep.setExecutionType("TOOL_STEP");
+		otherStep.setStatus("SUCCESS");
+		records.save(otherStep);
+
+		Plan plan = plan(List.of(preAiToolStep("tool", "search-results", "search.results"),
+			aiConsumerStep("ai", "tool", "search-results", "search.results")),
+			List.of(new Dependency("tool", "ai", true)));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+		scheduler.reconcile();
+		scheduler.reconcile();
+
+		Map<?, ?> inputs = (Map<?, ?>) submissions.get(0).getParameters().get("inputs");
+		Map<?, ?> artifact = (Map<?, ?>) inputs.get("search.results");
+		assertEquals("correct output", artifact.get("content"),
+			"必须使用本 step 的 record，不得误绑定其他 step 的 output");
+	}
+
+	/** 失败 5：sourceJob 存在时仍优先走原 sourceJob 路径，fallback 不改变既有行为。 */
+	@Test
+	void sourceJobTakesPrecedenceOverFallback() {
+		// source 是普通 AI step（有 job），job result 提供 artifact；
+		// 同时 ExecutionRecord 也有同名 artifact → 必须优先用 sourceJob 的。
+		PlanStep source = new PlanStep("source", "Source", "Produce evidence",
+			StepStatus.PLANNED, new AgentAssignment("coder", List.of("coding"), List.of()),
+			Map.of(), List.of(), null, null, Map.of(),
+			List.of(new ExpectedArtifact("text", "result", "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false);
+		PlanStep consumer = new PlanStep("consumer", "Consumer", "Use evidence",
+			StepStatus.PLANNED, new AgentAssignment("coder", List.of("coding"), List.of()),
+			Map.of("mode", "focused"),
+			List.of(new ArtifactReference("source", "text", "result", "evidence", true)),
+			null, null, Map.of(), List.of(), RetryPolicy.noRetry(),
+			FailurePolicy.STOP_PLAN, false);
+		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
+		scheduler.setExecutionRecordRepository(records);
+		// 预置一个匹配的 record（content 与 job artifact 不同）→ 不应被使用
+		ExecutionRecord record = new ExecutionRecord();
+		record.setId("record-source");
+		record.setTaskId("request-1");
+		record.setStepRunId("run-1:step:source");
+		record.setOutput("FROM RECORD");
+		record.setExecutionType("AI_STEP");
+		record.setStatus("SUCCESS");
+		records.save(record);
+
+		Plan plan = plan(List.of(source, consumer),
+			List.of(new Dependency("source", "consumer", true)));
+		approve(plan);
+
+		scheduler.start("approval-1");
+		ExecutionResult sourceResult = result(true, true);
+		sourceResult.getArtifacts().getFirst().setContent("FROM JOB");
+		job(0).markSucceeded(sourceResult, "record-source");
+		scheduler.reconcile();
+
+		Map<?, ?> inputs = (Map<?, ?>) submissions.get(1).getParameters().get("inputs");
+		Map<?, ?> evidence = (Map<?, ?>) inputs.get("evidence");
+		assertEquals("FROM JOB", evidence.get("content"),
+			"sourceJob 存在时必须优先走原路径，fallback 不得覆盖");
+	}
 }

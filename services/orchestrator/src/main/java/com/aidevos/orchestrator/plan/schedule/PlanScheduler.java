@@ -1186,6 +1186,25 @@ public class PlanScheduler {
 						|| reference.artifactName().isBlank()
 						|| reference.artifactName().equals(item.getName()))
 					.findFirst().orElse(null);
+			// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：TOOL_STEP 走 deterministic 执行器且
+			// 不创建 ExecutionJob（sourceJob=null）→ 最小 handoff：fallback 查
+			// ExecutionRecord（taskId+stepRunId）取其 output 作为 artifact content。
+			if (artifact == null && executionRecordRepository != null) {
+				artifact = executionRecordRepository.getAll().stream()
+					.filter(record -> run.getOriginalTaskId().equals(record.getTaskId()))
+					.filter(record -> sourceRun.getId().equals(record.getStepRunId()))
+					.filter(record -> record.getOutput() != null && !record.getOutput().isBlank())
+					.findFirst()
+					.map(record -> {
+						ExecutionArtifact fallback = new ExecutionArtifact();
+						fallback.setType(reference.artifactType());
+						fallback.setName(reference.artifactName());
+						fallback.setMediaType("text/plain");
+						fallback.setContent(record.getOutput());
+						return fallback;
+					})
+					.orElse(null);
+			}
 			if (artifact == null) {
 				if (reference.required()) {
 					throw new IllegalStateException("Required input artifact is unavailable: "
@@ -1195,7 +1214,8 @@ public class PlanScheduler {
 			}
 			Map<String, Object> value = new java.util.LinkedHashMap<>();
 			value.put("fromStepId", reference.fromStepId());
-			value.put("executionRecordId", sourceJob.getExecutionRecordId());
+			value.put("executionRecordId", sourceJob == null ? null
+				: sourceJob.getExecutionRecordId());
 			value.put("type", artifact.getType());
 			value.put("name", artifact.getName());
 			value.put("mediaType", artifact.getMediaType());
