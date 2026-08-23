@@ -13,7 +13,8 @@ public enum DeterministicTool {
 	HTTP_HEALTH,
 	WORKSPACE,
 	VALIDATION,
-	FS;
+	FS,
+	SEARCH;
 
 	/**
 	 * Resolves a planner-declared tool name to the deterministic tool allowlist.
@@ -32,6 +33,7 @@ public enum DeterministicTool {
 			case "workspace" -> Optional.of(WORKSPACE);
 			case "validation" -> Optional.of(VALIDATION);
 			case "fs", "file" -> Optional.of(FS);
+			case "search", "grep", "find" -> Optional.of(SEARCH);
 			default -> Optional.empty();
 		};
 	}

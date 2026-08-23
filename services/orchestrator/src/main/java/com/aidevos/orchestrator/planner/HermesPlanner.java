@@ -139,6 +139,32 @@ public class HermesPlanner implements Planner {
 								"fs.exists requires an explicit path target in the goal"));
 						toolArgs.put("args", List.of(path));
 					}
+					// TOOL-FIRST-CODE-NAVIGATION-V1：fs.list 需要显式目录，fs.read 需要显式文件。
+					if ("fs".equals(intent.toolName()) && "list".equals(intent.command())) {
+						String path = NaturalGoalClassifier.extractListPath(request.goal())
+							.orElseThrow(() -> new IllegalArgumentException(
+								"fs.list requires an explicit directory target in the goal"));
+						toolArgs.put("args", List.of("list", path));
+					}
+					if ("fs".equals(intent.toolName()) && "read".equals(intent.command())) {
+						String path = NaturalGoalClassifier.extractReadPath(request.goal())
+							.orElseThrow(() -> new IllegalArgumentException(
+								"fs.read requires an explicit file target in the goal"));
+						toolArgs.put("args", List.of("read", path));
+					}
+					// TOOL-FIRST-CODE-NAVIGATION-V1：search 需要关键词，find 需要文件名 pattern。
+					if ("search".equals(intent.toolName()) && "search".equals(intent.command())) {
+						String term = NaturalGoalClassifier.extractSearchTerm(request.goal())
+							.orElseThrow(() -> new IllegalArgumentException(
+								"search requires an explicit term in the goal"));
+						toolArgs.put("args", List.of("search", term));
+					}
+					if ("search".equals(intent.toolName()) && "find".equals(intent.command())) {
+						String pattern = NaturalGoalClassifier.extractFindPattern(request.goal())
+							.orElseThrow(() -> new IllegalArgumentException(
+								"find requires an explicit filename pattern in the goal"));
+						toolArgs.put("args", List.of("find", pattern));
+					}
 					// TOOL-FIRST-ROUTING-V1：HTTP_HEALTH 需要显式 URL，提取不到时 fail closed。
 					if ("http".equals(intent.toolName()) && "health".equals(intent.command())) {
 						String url = NaturalGoalClassifier.extractUrl(request.goal())
@@ -206,7 +232,16 @@ public class HermesPlanner implements Planner {
 			return "git diff --check";
 		}
 		if ("fs".equals(intent.toolName())) {
+			if ("list".equals(intent.command())) {
+				return "List directory";
+			}
+			if ("read".equals(intent.command())) {
+				return "Read file";
+			}
 			return "Check file existence";
+		}
+		if ("search".equals(intent.toolName())) {
+			return "find".equals(intent.command()) ? "Find file" : "Search";
 		}
 		return "Health check";
 	}

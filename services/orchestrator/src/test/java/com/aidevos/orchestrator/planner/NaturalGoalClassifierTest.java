@@ -207,4 +207,66 @@ class NaturalGoalClassifierTest {
 				&& "git".equals(i.toolName()) && "push".equals(i.command())),
 			"git push 不得成为普通 TOOL_STEP（必须走 Delivery authority）");
 	}
+
+	// ==================== TOOL-FIRST-CODE-NAVIGATION-V1：代码导航确定性路由 ====================
+
+	/** 1. 列出目录 → TOOL_STEP fs/list，0 LLM。 */
+	@Test
+	void listDirectoryRoutesToFsList() {
+		var intents = NaturalGoalClassifier.classify(
+			"列出 services/orchestrator/src/main/java/com/aidevos/orchestrator/taskcenter 目录");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "fs".equals(i.toolName()) && "list".equals(i.command())),
+			"列出目录应路由到 deterministic fs.list");
+		assertEquals("services/orchestrator/src/main/java/com/aidevos/orchestrator/taskcenter",
+			NaturalGoalClassifier.extractListPath(
+				"列出 services/orchestrator/src/main/java/com/aidevos/orchestrator/taskcenter 目录")
+				.orElseThrow());
+	}
+
+	/** 2. 读取文件 → TOOL_STEP fs.read，0 LLM。 */
+	@Test
+	void readFileRoutesToFsRead() {
+		var intents = NaturalGoalClassifier.classify(
+			"读取 services/orchestrator/src/main/java/com/aidevos/orchestrator/taskcenter/TaskCenterService.java");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "fs".equals(i.toolName()) && "read".equals(i.command())),
+			"读取文件应路由到 deterministic fs.read");
+		assertEquals("services/orchestrator/src/main/java/com/aidevos/orchestrator/taskcenter/TaskCenterService.java",
+			NaturalGoalClassifier.extractReadPath(
+				"读取 services/orchestrator/src/main/java/com/aidevos/orchestrator/taskcenter/TaskCenterService.java")
+				.orElseThrow());
+	}
+
+	/** 3. 搜索符号 → TOOL_STEP search/search，0 LLM。 */
+	@Test
+	void searchSymbolRoutesToSearch() {
+		var intents = NaturalGoalClassifier.classify("在 src/main/java 中搜索 markSuccess");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "search".equals(i.toolName()) && "search".equals(i.command())),
+			"搜索应路由到 deterministic search");
+		assertEquals("markSuccess",
+			NaturalGoalClassifier.extractSearchTerm("在 src/main/java 中搜索 markSuccess").orElseThrow());
+	}
+
+	/** 4. 查找文件 → TOOL_STEP search/find，0 LLM。 */
+	@Test
+	void findFileRoutesToFind() {
+		var intents = NaturalGoalClassifier.classify("查找 ExecutablePlanGuard.java");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "search".equals(i.toolName()) && "find".equals(i.command())),
+			"查找文件应路由到 deterministic find");
+		assertEquals("ExecutablePlanGuard.java",
+			NaturalGoalClassifier.extractFindPattern("查找 ExecutablePlanGuard.java").orElseThrow());
+	}
+
+	/** 10. “分析 X 为什么失败”不得被错误降级成单纯 fs.read / search。 */
+	@Test
+	void analysisGoalNotDegradedToPlainNavigationTool() {
+		var intents = NaturalGoalClassifier.classify("分析 TaskCenterService 为什么执行失败");
+		assertTrue(intents.stream().noneMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& (("fs".equals(i.toolName()) && "read".equals(i.command()))
+					|| ("search".equals(i.toolName()) && "search".equals(i.command())))),
+			"分析类目标不得被降级为纯 fs.read / search");
+	}
 }

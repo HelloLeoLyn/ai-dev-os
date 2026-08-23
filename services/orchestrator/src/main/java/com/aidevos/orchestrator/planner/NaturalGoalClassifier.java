@@ -70,6 +70,23 @@ public final class NaturalGoalClassifier {
 		new Candidate("目录是否存在", Kind.TOOL, "fs", "exists", false),
 		new Candidate("file exists", Kind.TOOL, "fs", "exists", false),
 		new Candidate("是否存在", Kind.TOOL, "fs", "exists", false),
+		// TOOL-FIRST-CODE-NAVIGATION-V1：代码导航类确定性操作。
+		// 明确动作词（列出/读取/搜索/查找）→ 对应 fs.list / fs.read / search / find；
+		// “分析/解释/根因”类推理目标不匹配这些词，保持 AI_STEP。
+		new Candidate("列出目录", Kind.TOOL, "fs", "list", false),
+		new Candidate("list directory", Kind.TOOL, "fs", "list", false),
+		new Candidate("list files", Kind.TOOL, "fs", "list", false),
+		new Candidate("列出", Kind.TOOL, "fs", "list", false),
+		new Candidate("读取文件", Kind.TOOL, "fs", "read", false),
+		new Candidate("read file", Kind.TOOL, "fs", "read", false),
+		new Candidate("读取", Kind.TOOL, "fs", "read", false),
+		new Candidate("搜索", Kind.TOOL, "search", "search", false),
+		new Candidate("grep", Kind.TOOL, "search", "search", true),
+		new Candidate("search", Kind.TOOL, "search", "search", true),
+		new Candidate("查找文件", Kind.TOOL, "search", "find", false),
+		new Candidate("find file", Kind.TOOL, "search", "find", false),
+		new Candidate("find files", Kind.TOOL, "search", "find", false),
+		new Candidate("查找", Kind.TOOL, "search", "find", false),
 		new Candidate("人工确认", Kind.HUMAN_GATE, null, null, false),
 		new Candidate("人工审核", Kind.HUMAN_GATE, null, null, false),
 		new Candidate("审批", Kind.HUMAN_GATE, null, null, false),
@@ -200,6 +217,16 @@ public final class NaturalGoalClassifier {
 
 	private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s，。]+|localhost:[0-9]+[^\\s，。]*");
 
+	// TOOL-FIRST-CODE-NAVIGATION-V1：代码导航目标提取（列表/读取/搜索/查找）。
+	private static final Pattern LIST_PATH_PATTERN = Pattern.compile(
+		"(?:列出|list)\\s*(?:目录|directory)?\\s*([^\\s，。]+)(?:\\s*(?:目录|directory))?");
+	private static final Pattern READ_PATH_PATTERN = Pattern.compile(
+		"(?:读取|read)\\s*(?:文件|file)?\\s*([^\\s，。]+)(?:\\s*(?:文件|file))?");
+	private static final Pattern SEARCH_TERM_PATTERN = Pattern.compile(
+		"(?:搜索|grep|search)\\s*([^\\s，。]+)");
+	private static final Pattern FIND_PATTERN_PATTERN = Pattern.compile(
+		"(?:查找文件|find\\s+file|find\\s+files|查找)\\s*(?:所有|all)?\\s*([^\\s，。]+)(?:\\s*文件)?");
+
 	/**
 	 * TOOL-FIRST-ROUTING-V1：从自然语言 goal 提取相对路径（文件/目录存在检查用）。
 	 * 例："检查文件 src/main/java/Foo.java 是否存在" → "src/main/java/Foo.java"。
@@ -214,6 +241,54 @@ public final class NaturalGoalClassifier {
 			String path = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
 			if (path != null && !path.isBlank()) {
 				return java.util.Optional.of(path.trim());
+			}
+		}
+		return java.util.Optional.empty();
+	}
+
+	/**
+	 * TOOL-FIRST-CODE-NAVIGATION-V1：提取 fs.list 目标目录路径。
+	 * 例："列出 services/orchestrator/src/.../taskcenter 目录" → 该相对路径。
+	 * 提取不到返回 empty，调用方必须 fail-closed。
+	 */
+	public static java.util.Optional<String> extractListPath(String goal) {
+		return extractGroup(LIST_PATH_PATTERN, goal);
+	}
+
+	/**
+	 * TOOL-FIRST-CODE-NAVIGATION-V1：提取 fs.read 目标文件路径。
+	 * 例："读取 services/orchestrator/.../TaskCenterService.java" → 该相对路径。
+	 */
+	public static java.util.Optional<String> extractReadPath(String goal) {
+		return extractGroup(READ_PATH_PATTERN, goal);
+	}
+
+	/**
+	 * TOOL-FIRST-CODE-NAVIGATION-V1：提取 search 关键词。
+	 * 例："搜索 TaskCenterService" / "在 src/main/java 中搜索 markSuccess" → 关键词。
+	 */
+	public static java.util.Optional<String> extractSearchTerm(String goal) {
+		return extractGroup(SEARCH_TERM_PATTERN, goal);
+	}
+
+	/**
+	 * TOOL-FIRST-CODE-NAVIGATION-V1：提取 find 文件名 pattern。
+	 * 例："查找 ExecutablePlanGuard.java" → "ExecutablePlanGuard.java"；
+	 * "查找所有 *DeliveryPipelineService* 文件" → "*DeliveryPipelineService*"。
+	 */
+	public static java.util.Optional<String> extractFindPattern(String goal) {
+		return extractGroup(FIND_PATTERN_PATTERN, goal);
+	}
+
+	private static java.util.Optional<String> extractGroup(Pattern pattern, String goal) {
+		if (goal == null || goal.isBlank()) {
+			return java.util.Optional.empty();
+		}
+		Matcher matcher = pattern.matcher(goal);
+		if (matcher.find()) {
+			String value = matcher.group(1);
+			if (value != null && !value.isBlank()) {
+				return java.util.Optional.of(value.trim());
 			}
 		}
 		return java.util.Optional.empty();
