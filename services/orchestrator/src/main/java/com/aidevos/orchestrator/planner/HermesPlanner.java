@@ -51,6 +51,9 @@ public class HermesPlanner implements Planner {
 		}
 		if (!intents.isEmpty()) {
 			PlanDraft draft = naturalPlan(request, intents);
+			// PLANNER-PIPELINE-CONSOLIDATION-V1：Tool→AI artifact contract 对 READ_ONLY/READ_WRITE
+			// 统一 enforce（README_ONLY mixed plan 的 AI_STEP 同样必须消费全部 PRE_AI artifacts）。
+			enforceToolAiArtifactContract(draft.steps());
 			enforceReadWriteModificationStep(request, draft);
 			return draft;
 		}
@@ -101,16 +104,21 @@ public class HermesPlanner implements Planner {
 				"READ_WRITE code-change plan requires at least one AI_STEP / workspace-change "
 					+ "step; refusing to generate a pure-tool plan");
 		}
-		enforceToolAiArtifactContract(draft.steps(), readWrite(request));
+		// PLANNER-PIPELINE-CONSOLIDATION-V1：Tool→AI artifact contract 已由 plan() 统一 enforce
+		// （README_ONLY/README_WRITE 均适用），此处不再重复调用。
 	}
 
 	/**
-	 * TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：fail-closed —— READ_WRITE mixed plan 中若存在
-	 * PRE_AI_TOOL（声明了 expectedArtifacts），则 AI_CHANGE 必须通过 inputArtifacts 消费
-	 * 其全部 artifact；否则拒绝生成“表面顺序正确、实际 artifact 未传递”的 Plan。
+	 * PLANNER-PIPELINE-CONSOLIDATION-V1：fail-closed —— 只要 plan 中存在 AI_STEP 且存在
+	 * PRE_AI_TOOL（声明了 expectedArtifacts），AI_STEP 必须通过 inputArtifacts 消费其全部
+	 * artifact；否则拒绝生成“表面顺序正确、实际 artifact 未传递”的 Plan。
+	 * READ_ONLY 与 READ_WRITE 统一生效（不再依赖 readWrite 分支）。
+	 * 纯 TOOL plan（无 AI_STEP）无消费要求，直接通过。
 	 */
-	static void enforceToolAiArtifactContract(List<PlanStep> steps, boolean readWrite) {
-		if (!readWrite) {
+	static void enforceToolAiArtifactContract(List<PlanStep> steps) {
+		boolean hasAiStep = steps.stream()
+			.anyMatch(step -> step.executionType() == StepExecutionType.AI_STEP);
+		if (!hasAiStep) {
 			return;
 		}
 		List<String> preAiIds = steps.stream()
@@ -129,31 +137,24 @@ public class HermesPlanner implements Planner {
 			.forEach(consumed::add);
 		if (!consumed.containsAll(preAiIds)) {
 			throw new IllegalStateException(
-				"READ_WRITE mixed plan has PRE_AI tools whose artifacts are not consumed "
-					+ "by AI_CHANGE; refusing to generate a broken handoff plan");
+				"mixed plan has PRE_AI tools whose artifacts are not consumed "
+					+ "by AI_STEP; refusing to generate a broken handoff plan");
 		}
-	}
-
-	private static boolean readWrite(PlanningRequest request) {
-		return "READ_WRITE".equals(request.metadata().get("executionMode"));
 	}
 
 	/**
-	 * TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：READ_WRITE mixed plan 按执行阶段重排。
-	 * 阶段顺序：PRE_AI_TOOL → AI_CHANGE → POST_AI_TOOL → 其他（HUMAN_GATE 等原序）。
-	 * 同一阶段内保持 classifier 原有顺序。纯 READ_ONLY / 纯 TOOL / 纯 AI plan 不重排（回归安全）。
+	 * PLANNER-PIPELINE-CONSOLIDATION-V1：mixed plan（AI+TOOL 并存）统一按执行阶段重排，
+	 * 不区分 READ_ONLY/READ_WRITE。阶段顺序：PRE_AI_TOOL → AI_CHANGE → POST_AI_TOOL
+	 * → 其他（HUMAN_GATE 等原序）。同一阶段内保持 classifier 原有顺序。
+	 * 纯 TOOL / 纯 AI plan 不重排（回归安全）。
 	 */
 	private List<NaturalGoalClassifier.StepIntent> orderByExecutionPhase(
-			PlanningRequest request, List<NaturalGoalClassifier.StepIntent> intents,
-			boolean readWrite) {
-		if (!readWrite) {
-			return intents;
-		}
+			PlanningRequest request, List<NaturalGoalClassifier.StepIntent> intents) {
 		boolean hasAi = intents.stream().anyMatch(intent -> intent.kind()
 			== NaturalGoalClassifier.Kind.AI);
 		boolean hasTool = intents.stream().anyMatch(intent -> intent.kind()
 			== NaturalGoalClassifier.Kind.TOOL);
-		// 纯 AI / 纯 TOOL plan 不重排；只有 READ_WRITE 且 AI+TOOL 并存（mixed）才按阶段排序。
+		// 纯 AI / 纯 TOOL plan 不重排；只有 AI+TOOL 并存（mixed）才按阶段排序（READ_ONLY 同样适用）。
 		if (!hasAi || !hasTool) {
 			return intents;
 		}
@@ -257,10 +258,10 @@ public class HermesPlanner implements Planner {
 		List<Dependency> dependencies = new java.util.ArrayList<>();
 		String previousId = null;
 		int index = 1;
-		// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：READ_WRITE mixed plan 按执行阶段重排，
-		// 不依赖 goal 中关键词出现顺序（AI intent 在开头时不再把 AI_STEP 排最前）。
+		// PLANNER-PIPELINE-CONSOLIDATION-V1：mixed plan（AI+TOOL 并存）统一按执行阶段重排，
+		// 不区分 READ_ONLY/READ_WRITE。
 		List<NaturalGoalClassifier.StepIntent> orderedIntents = orderByExecutionPhase(
-			request, intents, readWrite);
+			request, intents);
 		// PRE_AI 步骤已声明的 artifact（producer 侧），AI_CHANGE 通过 inputArtifacts 消费。
 		List<ArtifactReference> preAiArtifacts = new java.util.ArrayList<>();
 		List<String> preAiStepIds = new java.util.ArrayList<>();
@@ -283,10 +284,10 @@ public class HermesPlanner implements Planner {
 					List<ExpectedArtifact> aiArtifacts = readWrite ? coderExpectedArtifacts()
 						: List.of(new ExpectedArtifact("result", "result", "application/json",
 							true, 1));
-					// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：AI_CHANGE 声明消费前序 PRE_AI 工具产物
-					// （producer/consumer contract）。纯 READ_ONLY 或纯 AI plan 保持 inputArtifacts 为空。
-					List<ArtifactReference> aiInputs = readWrite
-						? List.copyOf(preAiArtifacts) : List.of();
+					// PLANNER-PIPELINE-CONSOLIDATION-V1：AI_STEP 统一消费前序 PRE_AI 工具产物
+					// （producer/consumer contract），README_ONLY 与 READ_WRITE 一致；
+					// 纯 AI plan（preAiArtifacts 为空）保持 inputArtifacts 为空。
+					List<ArtifactReference> aiInputs = List.copyOf(preAiArtifacts);
 					yield new PlanStep(id, "Modify code", request.goal(),
 						StepStatus.PLANNED, coder, aiParameters,
 						aiInputs, null, null, Map.of(), aiArtifacts,

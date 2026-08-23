@@ -349,8 +349,8 @@ class HermesPlannerToolRoutingPrecedenceTest {
 			StepExecutionType.AI_STEP);
 
 		IllegalStateException error = assertThrows(IllegalStateException.class, () ->
-			HermesPlanner.enforceToolAiArtifactContract(List.of(search, ai), true),
-			"PRE_AI 产物未被 AI_CHANGE 消费时必须 fail-closed");
+			HermesPlanner.enforceToolAiArtifactContract(List.of(search, ai)),
+			"PRE_AI 产物未被 AI_STEP 消费时必须 fail-closed");
 		assertTrue(error.getMessage().contains("not consumed"), error.getMessage());
 	}
 
@@ -374,7 +374,7 @@ class HermesPlannerToolRoutingPrecedenceTest {
 			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, true,
 			StepExecutionType.AI_STEP);
 
-		HermesPlanner.enforceToolAiArtifactContract(List.of(search, ai), true);
+		HermesPlanner.enforceToolAiArtifactContract(List.of(search, ai));
 	}
 
 	/** 场景 11：project-analysis / Tool-first routing 不回归。 */
@@ -507,5 +507,123 @@ class HermesPlannerToolRoutingPrecedenceTest {
 		assertTrue(ai.inputArtifacts().stream().allMatch(ref ->
 			draft.steps().stream().anyMatch(s -> s.id().equals(ref.fromStepId()))),
 			"ArtifactReference.fromStepId 必须指向真实 step");
+	}
+
+	// ==================== PLANNER-PIPELINE-CONSOLIDATION-V1：统一规则场景矩阵 ====================
+
+	private static PlanSnapshot fullSnapshot() {
+		return new PlanSnapshot(
+			List.of(new PlanSnapshot.AgentSnapshot("coder", "codex",
+				List.of("coding", "git"), "workspace-write", true)),
+			Set.of("coding", "git"), List.of(), Set.of("codex"), "policy-v1", Map.of());
+	}
+
+	private static PlanningRequest readOnlyRequest(String goal) {
+		return new PlanningRequest("task-x", goal, HermesPlanner.NAME, null, "prompt-v1",
+			Map.of(), snapshot(), Map.of("executionMode", "READ_ONLY"));
+	}
+
+	private static List<String> stepTypes(PlanDraft draft) {
+		return draft.steps().stream().map(s -> s.executionType().name()).toList();
+	}
+
+	/** 场景 A：README_ONLY + 搜索/读取/分析 → search → read → AI → bookkeeping（统一重排 + 分析词触发 AI）。 */
+	@Test
+	void readOnlyMixedAnalysisGoalProducesSearchReadAiChain() {
+		PlanDraft draft = planner.plan(readOnlyRequest(
+			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，分析错误提示"));
+
+		assertEquals(List.of("TOOL_STEP", "TOOL_STEP", "AI_STEP", "SYSTEM_STEP"),
+			stepTypes(draft),
+			"README_ONLY mixed plan 必须重排为 search→read→AI→bookkeeping");
+		PlanStep ai = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		assertFalse(ai.requiresWorkspaceChange(), "README_ONLY AI_STEP 不得要求 workspace change");
+	}
+
+	/** 场景 B：README_ONLY + 读取并检查可维护性 → read → AI → bookkeeping（“检查”分析语义触发 AI）。 */
+	@Test
+	void readOnlyCheckMaintainabilityGoalProducesReadAiChain() {
+		PlanDraft draft = planner.plan(readOnlyRequest(
+			"读取 execution/tool/ToolExecutionService.java 并检查可维护性"));
+
+		assertEquals(List.of("TOOL_STEP", "AI_STEP", "SYSTEM_STEP"),
+			stepTypes(draft),
+			"检查可维护性 → read→AI→bookkeeping");
+	}
+
+	/** 场景 C：README_ONLY + 纯工具命令 → 仍纯 TOOL，无 AI（不强制 AI）。 */
+	@Test
+	void readOnlyPureToolCommandGoalStaysPureTool() {
+		PlanDraft draft = planner.plan(readOnlyRequest("git branch"));
+
+		assertEquals(List.of("TOOL_STEP", "SYSTEM_STEP"), stepTypes(draft),
+			"git branch → 纯 TOOL→bookkeeping，无 AI");
+	}
+
+	/** 场景 D：README_ONLY + 纯解释/分析目标（无 TOOL 词）→ AI → bookkeeping（纯 AI 不重排）。 */
+	@Test
+	void readOnlyPureExplanationGoalProducesAiOnly() {
+		PlanDraft draft = planner.plan(readOnlyRequest("解释这个项目的整体架构"));
+
+		assertEquals(List.of("AI_STEP", "SYSTEM_STEP"), stepTypes(draft),
+			"纯解释目标 → AI→bookkeeping");
+	}
+
+	/** 场景 E：README_WRITE 修改目标 → PRE_AI → AI/change → POST_AI/verify → bookkeeping（不回归）。 */
+	@Test
+	void readWriteFullChainUnchanged() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，修复错误提示，然后编译和 git diff --check"));
+
+		assertEquals(List.of("TOOL_STEP", "TOOL_STEP", "AI_STEP", "TOOL_STEP",
+				"TOOL_STEP", "SYSTEM_STEP"), stepTypes(draft),
+			"README_WRITE → search→read→AI→compile→diff_check→bookkeeping");
+	}
+
+	/** 统一规则集成：README_ONLY mixed plan 的 AI_STEP 同样消费 PRE_AI artifacts（contract 一致）。 */
+	@Test
+	void readOnlyMixedAiConsumesPreAiArtifacts() {
+		PlanDraft draft = planner.plan(readOnlyRequest(
+			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，分析错误提示"));
+
+		PlanStep ai = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		List<String> preAiIds = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP)
+			.filter(s -> !s.expectedArtifacts().isEmpty())
+			.map(PlanStep::id).toList();
+		List<String> fromSteps = ai.inputArtifacts().stream()
+			.map(ArtifactReference::fromStepId).toList();
+		assertTrue(fromSteps.containsAll(preAiIds),
+			"README_ONLY AI_STEP 必须消费全部 PRE_AI artifacts: " + fromSteps + " vs " + preAiIds);
+		assertTrue(ai.inputArtifacts().stream().allMatch(ArtifactReference::required),
+			"README_ONLY inputArtifacts 同样必须 required=true");
+		for (String preAiId : preAiIds) {
+			assertTrue(draft.dependencies().contains(
+				new com.aidevos.orchestrator.plan.Dependency(preAiId, ai.id(), true)),
+				"README_ONLY 也必须存在 PRE_AI→AI required dependency: " + preAiId);
+		}
+	}
+
+	/** 统一规则集成：README_ONLY mixed plan 送入 PlanValidator → valid 且无 DEPENDENCY_DUPLICATE。 */
+	@Test
+	void readOnlyMixedPlanPassesPlanValidator() {
+		PlanningRequest request = new PlanningRequest("task-x",
+			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，分析错误提示",
+			HermesPlanner.NAME, null, "prompt-v1", Map.of(), fullSnapshot(),
+			Map.of("executionMode", "READ_ONLY"));
+
+		PlanDraft draft = planner.plan(request);
+
+		com.aidevos.orchestrator.plan.Plan plan = draft.toPlan();
+		com.aidevos.orchestrator.plan.PlanValidationResult result =
+			new com.aidevos.orchestrator.plan.PlanValidator().validate(plan);
+		assertTrue(result.valid(),
+			"README_ONLY mixed Plan 必须通过 PlanValidator，errors=" + result.errors());
+		assertFalse(result.errors().stream().anyMatch(e -> e.contains("DEPENDENCY_DUPLICATE")),
+			"不得出现 DEPENDENCY_DUPLICATE: " + result.errors());
 	}
 }

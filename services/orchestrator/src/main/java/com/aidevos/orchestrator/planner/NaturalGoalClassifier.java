@@ -108,9 +108,11 @@ public final class NaturalGoalClassifier {
 		}
 		String text = goal.toLowerCase();
 		List<StepIntent> intents = new ArrayList<>();
-		// READ-ONLY-TASK-ROUTING-FIX：明确只读目标同样需要 AI 执行步骤（分析/盘点），
-		// 但绝不因文本含“修改”字样（如“禁止修改任何代码”）被当成 code change。
-		if (isReadOnly(text) || isCodeChange(text)) {
+		// PLANNER-PIPELINE-CONSOLIDATION-V1：AI intent 与 execution mode 语义解耦——
+		// needsAiSynthesis 独立判定“是否需要 AI 综合”（分析/检查/评估/审查/审计 + 修改语义），
+		// 不再与 mode 词表（isReadOnly/isCodeChange）绑定；工具命令型 goal（git branch 等）
+		// 无分析/修改语义时保持纯 TOOL plan，不强制 AI。
+		if (needsAiSynthesis(text)) {
 			intents.add(new StepIntent(Kind.AI, null, null));
 		}
 		List<Matched> matches = new ArrayList<>();
@@ -196,6 +198,38 @@ public final class NaturalGoalClassifier {
 			return !isAnalyticalContext(text);
 		}
 		return false;
+	}
+
+	/**
+	 * PLANNER-PIPELINE-CONSOLIDATION-V1：语义解耦后的 AI 综合判定。
+	 * 与 execution mode（isReadOnly/isCodeChange）完全独立：
+	 * - 只读任务类型/声明（审计/诊断/盘点/只读/禁止修改…）→ 需要 AI 综合（分析/报告）
+	 * - 通用分析词（分析/评估/审查/解释/可维护性…）→ 需要 AI 综合，但不决定 mode
+	 * - “检查”：分析语义需要 AI；存在性检查（fs.exists 工具命令）除外，保持纯 TOOL
+	 * - 修改类语义（isCodeChange）→ 需要 AI 修改步骤
+	 */
+	private static boolean needsAiSynthesis(String text) {
+		if (isReadOnly(text)) {
+			return true;
+		}
+		if (containsAny(text, "分析", "评估", "审查", "解释", "可维护性", "合理性",
+				"analy", "assess", "review", "explain")) {
+			return true;
+		}
+		if (contains(text, "检查") && !isExistenceCheck(text)) {
+			return true;
+		}
+		return isCodeChange(text);
+	}
+
+	/**
+	 * PLANNER-PIPELINE-CONSOLIDATION-V1：存在性检查模式（fs.exists 工具命令型）——
+	 * “检查文件/目录…是否存在”是确定性工具操作，不强制 AI。
+	 */
+	private static boolean isExistenceCheck(String text) {
+		return contains(text, "是否存在") || contains(text, "文件是否存在")
+			|| contains(text, "目录是否存在") || contains(text, "检查文件")
+			|| contains(text, "检查目录") || contains(text, "file exists");
 	}
 
 	/**
