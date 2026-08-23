@@ -368,13 +368,16 @@ public class HermesPlanner implements Planner {
 			// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：AI_CHANGE 必须显式依赖所有 PRE_AI_TOOL
 			// （PlanValidator 要求 inputArtifacts 引用对应的 dependency 边，且 AI 需要
 			// 在 PRE_AI 成功后才能消费其 artifact）。保持链式依赖不变。
+			// PLAN-DEPENDENCY-DEDUP-FIX-V1：统一走 addDependency 合并，杜绝同一 from/to
+			// 重复添加（AI 紧邻最后一个 PRE_AI 时 previousId 与 preAiStepIds 重叠 →
+			// DEPENDENCY_DUPLICATE:step-2->step-3，task-6957a70b 实证）。
 			if (step.executionType() == StepExecutionType.AI_STEP && !preAiStepIds.isEmpty()) {
 				for (String preAiStepId : preAiStepIds) {
-					dependencies.add(new Dependency(preAiStepId, id, true));
+					addDependency(dependencies, preAiStepId, id, true);
 				}
 			}
 			if (previousId != null) {
-				dependencies.add(new Dependency(previousId, id, false));
+				addDependency(dependencies, previousId, id, false);
 			}
 			previousId = id;
 			steps.add(step);
@@ -389,7 +392,7 @@ public class HermesPlanner implements Planner {
 			null, null, Map.of(), List.of(), RetryPolicy.noRetry(),
 			FailurePolicy.STOP_PLAN, false, null, false, StepExecutionType.SYSTEM_STEP);
 		if (previousId != null) {
-			dependencies.add(new Dependency(previousId, bookkeepingId, false));
+			addDependency(dependencies, previousId, bookkeepingId, false);
 		}
 		steps.add(bookkeeping);
 		Map<String, Object> metadata = new LinkedHashMap<>(request.metadata());
@@ -590,6 +593,29 @@ public class HermesPlanner implements Planner {
 
 	private List<ExpectedArtifact> coderExpectedArtifacts() {
 		return List.of(CODER_RESULT);
+	}
+
+	/**
+	 * PLAN-DEPENDENCY-DEDUP-FIX-V1：依赖合并规则。
+	 * 同一 fromStepId -> toStepId 最多一条 Dependency；required=true 胜出：
+	 * - 不存在 → 添加
+	 * - 已存在 required=false，新请求 required=true → 升级为 required=true
+	 * - 已存在 required=true → 保持（不降级）
+	 * 修复 AI_STEP 紧邻最后一个 PRE_AI 时 previousId 与 preAiStepIds 重叠导致
+	 * DEPENDENCY_DUPLICATE:step-2->step-3（task-6957a70b 实证）。
+	 */
+	static void addDependency(List<Dependency> dependencies, String from, String to,
+			boolean required) {
+		for (int i = 0; i < dependencies.size(); i++) {
+			Dependency existing = dependencies.get(i);
+			if (existing.fromStepId().equals(from) && existing.toStepId().equals(to)) {
+				if (required && !existing.required()) {
+					dependencies.set(i, new Dependency(from, to, true));
+				}
+				return;
+			}
+		}
+		dependencies.add(new Dependency(from, to, required));
 	}
 
 	private String text(Map<String, Object> input, String key, String fallback) {

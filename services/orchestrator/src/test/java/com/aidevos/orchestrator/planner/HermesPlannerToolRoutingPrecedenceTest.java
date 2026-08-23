@@ -386,4 +386,126 @@ class HermesPlannerToolRoutingPrecedenceTest {
 		assertTrue(draft.steps().stream().anyMatch(s -> "analyze-project".equals(s.id())),
 			"纯分析 goal 保持 project-analysis 行为");
 	}
+
+	// ==================== PLAN-DEPENDENCY-DEDUP-FIX-V1：同一 from/to 依赖唯一 + required=true 胜出 ====================
+
+	/** 1. search→read→AI mixed Plan：step-2->step-3 只出现 1 次且 required=true。 */
+	@Test
+	void mixedPlanStep2ToStep3SingleRequired() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，做最小可维护性改进"));
+
+		long count = draft.dependencies().stream()
+			.filter(d -> "step-2".equals(d.fromStepId()) && "step-3".equals(d.toStepId()))
+			.count();
+		assertEquals(1, count,
+			"step-2->step-3 只能出现 1 次（AI 紧邻最后 PRE_AI 时 PRE_AI→AI 与链式边合并），实际="
+				+ draft.dependencies());
+		assertTrue(draft.dependencies().stream()
+				.filter(d -> "step-2".equals(d.fromStepId()) && "step-3".equals(d.toStepId()))
+				.allMatch(Dependency::required),
+			"step-2->step-3 必须保留 required=true");
+	}
+
+	/** 2. AI 依赖多个 PRE_AI：step-1->step-3 与 step-2->step-3 均 required=true 且不重复。 */
+	@Test
+	void aiDependsOnAllPreAiExactlyOnce() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，做最小可维护性改进"));
+
+		assertEquals(1, draft.dependencies().stream()
+			.filter(d -> "step-1".equals(d.fromStepId()) && "step-3".equals(d.toStepId()))
+			.count(), "step-1->step-3 必须恰好 1 条");
+		assertTrue(draft.dependencies().contains(
+			new Dependency("step-1", "step-3", true)), "step-1->step-3 必须 required=true");
+		assertEquals(1, draft.dependencies().stream()
+			.filter(d -> "step-2".equals(d.fromStepId()) && "step-3".equals(d.toStepId()))
+			.count(), "step-2->step-3 必须恰好 1 条（不重复）");
+		assertTrue(draft.dependencies().contains(
+			new Dependency("step-2", "step-3", true)), "step-2->step-3 必须 required=true");
+	}
+
+	/** 3. 普通链（无显式 required）：仍保留 required=false 链式依赖。 */
+	@Test
+	void ordinaryChainKeepsRequiredFalse() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"git branch"));
+
+		// 纯工具 goal 无 AI：链式依赖保持 required=false（不重排、无显式升级）
+		assertTrue(draft.dependencies().stream()
+			.anyMatch(d -> "step-1".equals(d.fromStepId())
+				&& "step-bookkeeping".equals(d.toStepId()) && !d.required()),
+			"普通链式依赖必须保留 required=false");
+	}
+
+	/** 4. 同一边先 required=false 后 required=true → 升级为 required=true，仅 1 条。 */
+	@Test
+	void addDependencyUpgradesRequiredFalseToTrue() {
+		List<Dependency> deps = new java.util.ArrayList<>();
+		HermesPlanner.addDependency(deps, "step-a", "step-b", false);
+		HermesPlanner.addDependency(deps, "step-a", "step-b", true);
+
+		assertEquals(1, deps.size(), "同一边只能保留 1 条");
+		assertTrue(deps.getFirst().required(), "required=false 后续要求 true 必须升级");
+	}
+
+	/** 5. 先 required=true 后 required=false → 不降级。 */
+	@Test
+	void addDependencyDoesNotDowngradeRequiredTrue() {
+		List<Dependency> deps = new java.util.ArrayList<>();
+		HermesPlanner.addDependency(deps, "step-a", "step-b", true);
+		HermesPlanner.addDependency(deps, "step-a", "step-b", false);
+
+		assertEquals(1, deps.size(), "同一边只能保留 1 条");
+		assertTrue(deps.getFirst().required(), "required=true 不得被后续 false 降级");
+	}
+
+	/** 6. mixed Plan 送入 PlanValidator → 不再出现 DEPENDENCY_DUPLICATE（正式校验闭环）。 */
+	@Test
+	void mixedPlanPassesPlanValidatorWithoutDuplicateDependency() {
+		// 用带完整 agent/capability 的 snapshot，使 PlanValidator 的 agent/capability 校验
+		// 也能通过（默认 snapshot() 为空会报 UNKNOWN_AGENT/UNKNOWN_CAPABILITY，与本修复无关）。
+		PlanSnapshot fullSnapshot = new PlanSnapshot(
+			List.of(new PlanSnapshot.AgentSnapshot("coder", "codex",
+				List.of("coding", "git"), "workspace-write", true)),
+			Set.of("coding", "git"), List.of(), Set.of("codex"), "policy-v1", Map.of());
+		PlanningRequest request = new PlanningRequest("task-x",
+			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，做最小可维护性改进，然后编译和 git diff --check",
+			HermesPlanner.NAME, null, "prompt-v1", Map.of(), fullSnapshot,
+			Map.of("executionMode", "READ_WRITE"));
+
+		PlanDraft draft = planner.plan(request);
+
+		com.aidevos.orchestrator.plan.Plan plan = draft.toPlan();
+		com.aidevos.orchestrator.plan.PlanValidationResult result =
+			new com.aidevos.orchestrator.plan.PlanValidator().validate(plan);
+
+		assertTrue(result.valid(),
+			"mixed Plan 必须通过 PlanValidator（不再 DEPENDENCY_DUPLICATE），errors=" + result.errors());
+		assertFalse(result.errors().stream().anyMatch(e -> e.contains("DEPENDENCY_DUPLICATE")),
+			"不得出现 DEPENDENCY_DUPLICATE: " + result.errors());
+	}
+
+	/** 7. Artifact contract 不回归：PRE_AI expectedArtifacts + AI inputArtifacts + required ArtifactReference。 */
+	@Test
+	void artifactContractStillPassesAfterDedup() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，做最小可维护性改进"));
+
+		// PRE_AI expectedArtifacts 非空
+		assertTrue(draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP)
+			.allMatch(s -> !s.expectedArtifacts().isEmpty()),
+			"PRE_AI TOOL_STEP 必须声明 expectedArtifacts");
+		// AI inputArtifacts 引用前序 PRE_AI，required=true
+		PlanStep ai = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		assertFalse(ai.inputArtifacts().isEmpty(), "AI_STEP 必须声明 inputArtifacts");
+		assertTrue(ai.inputArtifacts().stream().allMatch(ArtifactReference::required),
+			"ArtifactReference 必须 required=true");
+		assertTrue(ai.inputArtifacts().stream().allMatch(ref ->
+			draft.steps().stream().anyMatch(s -> s.id().equals(ref.fromStepId()))),
+			"ArtifactReference.fromStepId 必须指向真实 step");
+	}
 }
