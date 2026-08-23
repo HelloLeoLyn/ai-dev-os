@@ -50,7 +50,9 @@ public class HermesPlanner implements Planner {
 			return multiStepPlan(request);
 		}
 		if (!intents.isEmpty()) {
-			return naturalPlan(request, intents);
+			PlanDraft draft = naturalPlan(request, intents);
+			enforceReadWriteModificationStep(request, draft);
+			return draft;
 		}
 		boolean readWrite = "READ_WRITE".equals(request.metadata().get("executionMode"));
 		PlanSnapshot.AgentSnapshot agent = request.snapshot() == null ? null
@@ -72,6 +74,33 @@ public class HermesPlanner implements Planner {
 		return new PlanDraft("plan-" + request.requestId(), 1, request.goal(), List.of(step),
 			List.of(), request.snapshot(), name(), request.model(), request.promptVersion(),
 			request.metadata());
+	}
+
+	/**
+	 * CODE-CHANGE-INTENT-COVERAGE-FIX-V1：Plan 完整性 fail-closed。
+	 * READ_WRITE + goal 明确表达 code-change 意图时，最终 Plan 必须至少包含
+	 * 一个 AI_STEP 或 requiresWorkspaceChange 的正式 step；否则拒绝生成
+	 * “什么都没改但计划还能执行完成”的纯工具 Plan（PLAN_MISSING_AI_STEP）。
+	 */
+	private void enforceReadWriteModificationStep(PlanningRequest request, PlanDraft draft) {
+		boolean readWrite = "READ_WRITE".equals(request.metadata().get("executionMode"));
+		if (!readWrite) {
+			return;
+		}
+		boolean codeChangeIntent = NaturalGoalClassifier.inferExecutionMode(request.goal())
+				== com.aidevos.orchestrator.taskcenter.ExecutionMode.READ_WRITE
+			|| NaturalGoalClassifier.classify(request.goal()).stream()
+				.anyMatch(intent -> intent.kind() == NaturalGoalClassifier.Kind.AI);
+		if (!codeChangeIntent) {
+			return;
+		}
+		boolean hasModificationStep = draft.steps().stream().anyMatch(step ->
+			step.executionType() == StepExecutionType.AI_STEP || step.requiresWorkspaceChange());
+		if (!hasModificationStep) {
+			throw new IllegalStateException(
+				"READ_WRITE code-change plan requires at least one AI_STEP / workspace-change "
+					+ "step; refusing to generate a pure-tool plan");
+		}
 	}
 
 	/**

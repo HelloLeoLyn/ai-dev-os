@@ -269,4 +269,68 @@ class NaturalGoalClassifierTest {
 					|| ("search".equals(i.toolName()) && "search".equals(i.command())))),
 			"分析类目标不得被降级为纯 fs.read / search");
 	}
+
+	// ==================== CODE-CHANGE-INTENT-COVERAGE-FIX-V1：维护型修改表达 ====================
+
+	/** 1. READ_WRITE “做最小可维护性改进” → 必须含 AI intent（code-change）。 */
+	@Test
+	void maintenanceImproveGoalIsCodeChange() {
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("对错误提示做最小可维护性改进"),
+			"改进/优化/完善/调整/更新 应判为 code-change");
+		var intents = NaturalGoalClassifier.classify("对错误提示做最小可维护性改进");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.AI),
+			"维护型修改 goal 必须产生 AI intent（才能生成 AI_STEP）");
+	}
+
+	/** 2. “优化这段错误处理” → code-change。 */
+	@Test
+	void optimizeGoalIsCodeChange() {
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("优化这段错误处理"));
+	}
+
+	/** 3. “完善异常提示” → code-change。 */
+	@Test
+	void improveMessageGoalIsCodeChange() {
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("完善异常提示"));
+	}
+
+	/** 4. “调整 ToolExecutionService 的错误信息” → code-change。 */
+	@Test
+	void adjustGoalIsCodeChange() {
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("调整 ToolExecutionService 的错误信息"));
+	}
+
+	/** 5. “分析…有哪些可以优化的地方” → 不得因“优化”误判为代码修改。 */
+	@Test
+	void analyticalOptimizationGoalStaysReadOnly() {
+		assertEquals(null,
+			NaturalGoalClassifier.inferExecutionMode(
+				"分析 ToolExecutionService 有哪些可以优化的地方"),
+			"分析语境中的‘优化’不得判为 code-change");
+	}
+
+	/** 6. “评估哪些地方需要改进” → 保持分析语义。 */
+	@Test
+	void assessmentImproveGoalStaysReadOnly() {
+		assertEquals(null,
+			NaturalGoalClassifier.inferExecutionMode("评估哪些地方需要改进"),
+			"评估语境中的‘改进’不得判为 code-change");
+	}
+
+	/** 9. 现有强修改词 → 行为不回归。 */
+	@Test
+	void existingStrongCodeChangeWordsUnaffected() {
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("修改 UserService 中的 bug 并编译"));
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("修复导入并重新编译"));
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("重构 TaskCenterService 的刷新逻辑"));
+		assertEquals(ExecutionMode.READ_WRITE,
+			NaturalGoalClassifier.inferExecutionMode("implement the migration"));
+	}
 }

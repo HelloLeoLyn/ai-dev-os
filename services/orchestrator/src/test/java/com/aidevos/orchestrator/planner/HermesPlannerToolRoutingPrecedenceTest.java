@@ -127,4 +127,59 @@ class HermesPlannerToolRoutingPrecedenceTest {
 		assertTrue(ai.requiresWorkspaceChange(), "READ_WRITE AI step 要求 workspace change");
 		assertEquals("workspace-write", ai.parameters().get("sandbox"));
 	}
+
+	// ==================== CODE-CHANGE-INTENT-COVERAGE-FIX-V1：混合链 + Plan 完整性 ====================
+
+	private static PlanningRequest readWriteRequest(String goal) {
+		return new PlanningRequest("task-x", goal, HermesPlanner.NAME, null, "prompt-v1",
+			Map.of(), snapshot(), Map.of("executionMode", "READ_WRITE"));
+	}
+
+	/** 混合链：READ_WRITE + 维护型 goal → search/read TOOL_STEP + AI_STEP（修改）同时存在。 */
+	@Test
+	void readWriteMaintenanceGoalProducesMixedChain() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，做最小可维护性改进，然后编译"));
+
+		assertTrue(draft.steps().stream().anyMatch(s -> isToolStep(s, "search", "search")),
+			"search 必须保持 TOOL_STEP");
+		assertTrue(draft.steps().stream().anyMatch(s -> isToolStep(s, "fs", "read")),
+			"fs.read 必须保持 TOOL_STEP");
+		PlanStep ai = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow(() -> new AssertionError("维护型 goal 必须生成 AI_STEP"));
+		assertTrue(ai.requiresWorkspaceChange(), "AI_STEP 必须要求 workspace change");
+	}
+
+	/** 场景 7：READ_WRITE + code-change intent → Plan 必须含 AI_STEP（完整性保护生效）。 */
+	@Test
+	void readWriteMaintenanceGoalsAllProduceAiStep() {
+		for (String goal : List.of(
+			"对错误提示做最小可维护性改进",
+			"优化这段错误处理",
+			"完善异常提示",
+			"调整 ToolExecutionService 的错误信息")) {
+			PlanDraft draft = planner.plan(readWriteRequest(goal));
+			assertTrue(draft.steps().stream().anyMatch(s ->
+				s.executionType() == StepExecutionType.AI_STEP
+					|| s.requiresWorkspaceChange()),
+				"READ_WRITE 维护型 goal 必须含 AI_STEP/workspace-change step: " + goal);
+		}
+	}
+
+	/** 场景 8：纯 deterministic READ_ONLY → 仍保持 TOOL_STEP，不受本次修改影响。 */
+	@Test
+	void readOnlyPureToolGoalStillAllToolSteps() {
+		PlanningRequest request = new PlanningRequest("task-x",
+			"git branch", HermesPlanner.NAME, null, "prompt-v1", Map.of(), snapshot(),
+			Map.of("executionMode", "READ_ONLY"));
+
+		PlanDraft draft = planner.plan(request);
+
+		assertTrue(draft.steps().stream().allMatch(s ->
+			s.executionType() != StepExecutionType.AI_STEP),
+			"纯 deterministic READ_ONLY 不得产生 AI_STEP");
+		assertTrue(draft.steps().stream().anyMatch(s -> isToolStep(s, "git", "branch")),
+			"git branch 仍应保持 TOOL_STEP");
+	}
 }

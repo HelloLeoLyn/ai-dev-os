@@ -181,11 +181,36 @@ public final class NaturalGoalClassifier {
 	}
 
 	private static boolean isCodeChange(String text) {
-		return contains(text, "修改") || contains(text, "实现") || contains(text, "修复")
-			|| contains(text, "重构") || contains(text, "开发") || contains(text, "bug")
-			|| containsWord(text, "fix") || containsWord(text, "implement")
-			|| containsWord(text, "refactor") || containsWord(text, "change")
-			|| containsWord(text, "modify");
+		// 强修改信号：命中即 code-change（保持既有行为）。
+		if (contains(text, "修改") || contains(text, "实现") || contains(text, "修复")
+				|| contains(text, "重构") || contains(text, "开发") || contains(text, "bug")
+				|| containsWord(text, "fix") || containsWord(text, "implement")
+				|| containsWord(text, "refactor") || containsWord(text, "change")
+				|| containsWord(text, "modify")) {
+			return true;
+		}
+		// CODE-CHANGE-INTENT-COVERAGE-FIX-V1：维护型修改表达（改进/优化/完善/调整/更新）。
+		// 命中时若处于明确分析/评估语境（如“分析有哪些可以优化的地方”）则不算代码修改，
+		// 避免 READ_ONLY 分析被误判为 READ_WRITE（PLAN_MISSING_AI_STEP 根因之一）。
+		if (containsAny(text, "改进", "优化", "完善", "调整", "更新")) {
+			return !isAnalyticalContext(text);
+		}
+		return false;
+	}
+
+	/**
+	 * CODE-CHANGE-INTENT-COVERAGE-FIX-V1：判断文本是否处于分析/评估语境。
+	 * 命中维护型修改词（改进/优化/完善…）但整体是“分析/评估/盘点/有哪些”时，
+	 * 语义是只读评估而非代码修改。
+	 */
+	private static boolean isAnalyticalContext(String text) {
+		return contains(text, "分析") || contains(text, "评估") || contains(text, "盘点")
+			|| contains(text, "审计") || contains(text, "诊断") || contains(text, "巡检")
+			|| contains(text, "有哪些") || contains(text, "哪些地方")
+			|| contains(text, "可以") || contains(text, "需要")
+			|| containsWord(text, "analy") || containsWord(text, "assess")
+			|| containsWord(text, "review") || containsWord(text, "inspect")
+			|| containsWord(text, "audit");
 	}
 
 	private static int indexOf(String text, Candidate candidate) {
@@ -200,6 +225,15 @@ public final class NaturalGoalClassifier {
 
 	private static boolean contains(String text, String keyword) {
 		return text.contains(keyword);
+	}
+
+	private static boolean containsAny(String text, String... keywords) {
+		for (String keyword : keywords) {
+			if (text.contains(keyword)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static boolean containsWord(String text, String word) {
