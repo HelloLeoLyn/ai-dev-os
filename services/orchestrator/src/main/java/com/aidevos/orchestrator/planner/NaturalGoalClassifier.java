@@ -69,6 +69,7 @@ public final class NaturalGoalClassifier {
 		new Candidate("检查目录", Kind.TOOL, "fs", "exists", false),
 		new Candidate("目录是否存在", Kind.TOOL, "fs", "exists", false),
 		new Candidate("file exists", Kind.TOOL, "fs", "exists", false),
+		new Candidate("是否存在", Kind.TOOL, "fs", "exists", false),
 		new Candidate("人工确认", Kind.HUMAN_GATE, null, null, false),
 		new Candidate("人工审核", Kind.HUMAN_GATE, null, null, false),
 		new Candidate("审批", Kind.HUMAN_GATE, null, null, false),
@@ -194,7 +195,7 @@ public final class NaturalGoalClassifier {
 			+ "|([A-Z][A-Za-z0-9]*IT)\\.java");
 
 	private static final Pattern PATH_PATTERN = Pattern.compile(
-		"(?:检查)?(?:文件|目录|文件夹)\\s*([^\\s，。]+?)\\s*(?:是否)?存在"
+		"(?:检查)?(?:文件|目录|文件夹)?\\s*([^\\s，。]+?)\\s*(?:是否)?存在"
 			+ "|file\\s+([^\\s]+?)\\s+exists");
 
 	private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s，。]+|localhost:[0-9]+[^\\s，。]*");

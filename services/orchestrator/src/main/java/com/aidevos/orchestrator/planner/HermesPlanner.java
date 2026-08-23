@@ -32,7 +32,15 @@ public class HermesPlanner implements Planner {
 
 	@Override
 	public PlanDraft plan(PlanningRequest request) {
-		if ("project-analysis".equals(request.structuredInput().get("taskType"))) {
+		// PROJECT-ANALYSIS-TOOL-ROUTING-FIX-V1：显式 deterministic TOOL intent 优先于
+		// project-analysis 短路。READ_ONLY + workspace 的 goal 若包含现有 classifier
+		// 可识别的 TOOL intent，必须走正常 classify/naturalPlan（task-5af7e2bd 证据），
+		// 而不是被吞成单 analyze-project AI_STEP。复用 NaturalGoalClassifier，不维护第二套词表。
+		List<NaturalGoalClassifier.StepIntent> intents = NaturalGoalClassifier.classify(
+			request.goal());
+		boolean hasToolIntent = intents.stream()
+			.anyMatch(intent -> intent.kind() == NaturalGoalClassifier.Kind.TOOL);
+		if (!hasToolIntent && "project-analysis".equals(request.structuredInput().get("taskType"))) {
 			return projectAnalysisPlan(request);
 		}
 		if (Boolean.TRUE.equals(request.structuredInput().get("toolPlan"))) {
@@ -41,8 +49,6 @@ public class HermesPlanner implements Planner {
 		if (Boolean.TRUE.equals(request.structuredInput().get("multiAgent"))) {
 			return multiStepPlan(request);
 		}
-		List<NaturalGoalClassifier.StepIntent> intents = NaturalGoalClassifier.classify(
-			request.goal());
 		if (!intents.isEmpty()) {
 			return naturalPlan(request, intents);
 		}
