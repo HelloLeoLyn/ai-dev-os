@@ -1,0 +1,192 @@
+package com.aidevos.orchestrator.planner;
+
+import java.util.List;
+import java.util.stream.Stream;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import com.aidevos.orchestrator.plan.ArtifactReference;
+import com.aidevos.orchestrator.plan.Dependency;
+import com.aidevos.orchestrator.plan.PlanStep;
+import com.aidevos.orchestrator.plan.StepExecutionType;
+import com.aidevos.orchestrator.taskcenter.ExecutionMode;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * PLAN VERIFICATION HARNESS —— 场景矩阵 + 历史 blocker 反例固化（支柱 1+2）。
+ *
+ * 所有场景通过 PlanVerificationHarness 走"正式创建等价验证链"：
+ *   HermesPlanner.plan → PlanDraft.toPlan → PlanValidator.validate
+ *     → ExecutablePlanGuard.errors（runtime snapshot + TaskCenterService 等价 metadata）
+ *
+ * 规则：
+ * - 已修复 blocker → 必须 PASS（verifyValid）
+ * - 当前未修复 blocker → verifyInvalid + 明确记录 KNOWN CURRENT FAILURE（不隐藏、不 mock Guard）
+ * - 不复制 Validator/Guard 规则到测试代码
+ */
+class PlanVerificationHarnessTest {
+
+	private final HermesPlanner planner = new HermesPlanner();
+
+	// ==================== 场景矩阵（A-F，参数化） ====================
+
+	private static Stream<Arguments> scenarioMatrix() {
+		return Stream.of(
+			// A. READ_ONLY pure tool
+			Arguments.of("A. READ_ONLY pure tool",
+				"git branch", ExecutionMode.READ_ONLY, "/workspace",
+				true, null,
+				List.of("TOOL_STEP", "SYSTEM_STEP")),
+			// B. READ_ONLY project analysis（短路路径，需要 analysis/read-only analyst agent）
+			Arguments.of("B. READ_ONLY project analysis",
+				"分析项目结构", ExecutionMode.READ_ONLY, "/workspace",
+				false, "PROJECT_ANALYSIS_AGENT_REQUIRED",
+				List.of("AI_STEP")),
+			// C. READ_ONLY mixed（search→read→AI→bookkeeping，当前缺 READ_ONLY analyst）
+			Arguments.of("C. READ_ONLY mixed",
+				"搜索 ToolExecutionService，读取相关文件，分析错误提示",
+				ExecutionMode.READ_ONLY, "/workspace",
+				false, "READ_ONLY_AGENT_REQUIRED",
+				List.of("TOOL_STEP", "TOOL_STEP", "AI_STEP", "SYSTEM_STEP")),
+			// D. READ_WRITE mixed（search→read→AI change→compile→diff-check）
+			Arguments.of("D. READ_WRITE mixed",
+				"搜索 ToolExecutionService，读取相关文件，修复错误提示，然后编译和 git diff --check",
+				ExecutionMode.READ_WRITE, "/workspace",
+				true, null,
+				List.of("TOOL_STEP", "TOOL_STEP", "AI_STEP", "TOOL_STEP", "TOOL_STEP",
+					"SYSTEM_STEP")),
+			// E. pure READ_WRITE AI change
+			Arguments.of("E. pure READ_WRITE AI change",
+				"修复 UserService 的导入错误", ExecutionMode.READ_WRITE, "/workspace",
+				true, null,
+				List.of("AI_STEP", "SYSTEM_STEP")),
+			// F. existence check（纯 TOOL，无 AI）
+			Arguments.of("F. existence check",
+				"检查 README.md 是否存在", ExecutionMode.READ_ONLY, "/workspace",
+				true, null,
+				List.of("TOOL_STEP", "SYSTEM_STEP")));
+	}
+
+	@ParameterizedTest(name = "{0}")
+	@MethodSource("scenarioMatrix")
+	void scenarioMatrix(String name, String goal, ExecutionMode mode, String workspace,
+			boolean expectValid, String expectedErrorCode, List<String> expectedStepTypes) {
+		if (expectValid) {
+			PlanVerificationHarness.VerificationResult result =
+				PlanVerificationHarness.verifyValid(planner, goal, mode, workspace);
+			assertEquals(expectedStepTypes,
+				result.draft().steps().stream().map(s -> s.executionType().name()).toList(),
+				name + " 步骤结构不符");
+		}
+		else {
+			PlanVerificationHarness.VerificationResult result =
+				PlanVerificationHarness.verifyInvalid(planner, goal, mode, workspace,
+					expectedErrorCode);
+			// KNOWN CURRENT FAILURE：结构必须仍满足目标，失败来自 agent 契约（不 mock Guard）
+			assertEquals(expectedStepTypes,
+				result.draft().steps().stream().map(s -> s.executionType().name()).toList(),
+				name + " 步骤结构必须正确（失败仅因 agent 契约）");
+		}
+	}
+
+	// ==================== 历史 blocker 反例固化 ====================
+
+	/** 1. PROJECT_ANALYSIS_SHORT_CIRCUITS_TOOL_ROUTING（f15d1fb 修复）：TOOL intent 不得被短路成 analyze-project。 */
+	@Test
+	void blocker1_projectAnalysisShortCircuitsToolRouting_fixed() {
+		PlanVerificationHarness.VerificationResult result =
+			PlanVerificationHarness.verifyValid(planner, "git branch",
+				ExecutionMode.READ_ONLY, "/workspace");
+		assertTrue(result.draft().steps().stream().anyMatch(s ->
+			s.executionType() == StepExecutionType.TOOL_STEP
+				&& "git".equals(s.toolName())
+				&& "branch".equals(s.toolArguments().get("command"))),
+			"git branch 必须生成 TOOL_STEP git/branch");
+		assertFalse(result.draft().steps().stream()
+			.anyMatch(s -> "analyze-project".equals(s.id())),
+			"不得被 project-analysis 短路成 analyze-project AI_STEP");
+	}
+
+	/** 2. PROJECT_ANALYSIS_GUARD_REJECTS_TOOL_STEPS（5e25c51 修复）：guard 只约束 AI_STEP，不拒绝 TOOL_STEP。 */
+	@Test
+	void blocker2_projectAnalysisGuardRejectsToolSteps_fixed() {
+		// 纯 TOOL plan（git branch）→ guard 必须放行（verifyValid 内部断言 guard 无 error）
+		PlanVerificationHarness.verifyValid(planner, "git branch",
+			ExecutionMode.READ_ONLY, "/workspace");
+		// 混合链中的 TOOL_STEP 同样不被 guard 的 analysis 契约拒绝（README_WRITE 已 PASS 于场景 D）
+		PlanVerificationHarness.verifyValid(planner,
+			"搜索 ToolExecutionService，读取相关文件，修复错误提示，然后编译",
+			ExecutionMode.READ_WRITE, "/workspace");
+	}
+
+	/** 3. PLAN_MISSING_AI_STEP（a3aac2d 修复）：READ_WRITE + 维护型修改词必须生成 AI_STEP（fail-closed）。 */
+	@Test
+	void blocker3_planMissingAiStep_fixed() {
+		PlanVerificationHarness.VerificationResult result =
+			PlanVerificationHarness.verifyValid(planner, "对错误提示做最小可维护性改进",
+				ExecutionMode.READ_WRITE, "/workspace");
+		assertTrue(result.draft().steps().stream().anyMatch(s ->
+			s.executionType() == StepExecutionType.AI_STEP),
+			"维护型修改 goal 必须生成 AI_STEP（PLAN_MISSING_AI_STEP 回归）");
+	}
+
+	/** 4. DEPENDENCY_DUPLICATE（5e08baa 修复）：同一 from/to 依赖唯一，required=true 胜出。 */
+	@Test
+	void blocker4_dependencyDuplicate_fixed() {
+		PlanVerificationHarness.VerificationResult result =
+			PlanVerificationHarness.verifyValid(planner,
+				"搜索 ToolExecutionService，读取相关文件，修复错误提示",
+				ExecutionMode.READ_WRITE, "/workspace");
+		assertFalse(result.allErrors().stream()
+			.anyMatch(e -> e.contains("DEPENDENCY_DUPLICATE")),
+			"不得出现 DEPENDENCY_DUPLICATE: " + result.allErrors());
+		// step-2(read) → step-3(AI) 只能一条且 required=true
+		assertEquals(1, result.draft().dependencies().stream()
+			.filter(d -> "step-2".equals(d.fromStepId()) && "step-3".equals(d.toStepId()))
+			.count(), "step-2->step-3 必须恰好 1 条");
+		assertTrue(result.draft().dependencies().contains(
+			new Dependency("step-2", "step-3", true)),
+			"step-2->step-3 必须 required=true");
+	}
+
+	/** 5. TOOL_ARTIFACT_HANDOFF_MISSING（2cbc391 修复）：AI_STEP 必须消费全部 PRE_AI artifacts。 */
+	@Test
+	void blocker5_toolArtifactHandoffMissing_fixed() {
+		PlanVerificationHarness.VerificationResult result =
+			PlanVerificationHarness.verifyValid(planner,
+				"搜索 ToolExecutionService，读取相关文件，修复错误提示",
+				ExecutionMode.READ_WRITE, "/workspace");
+		PlanStep ai = result.draft().steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		List<String> preAiIds = result.draft().steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP)
+			.filter(s -> !s.expectedArtifacts().isEmpty())
+			.map(PlanStep::id).toList();
+		List<String> fromSteps = ai.inputArtifacts().stream()
+			.map(ArtifactReference::fromStepId).toList();
+		assertTrue(fromSteps.containsAll(preAiIds),
+			"AI_STEP inputArtifacts 必须引用全部 PRE_AI: " + fromSteps + " vs " + preAiIds);
+		assertTrue(ai.inputArtifacts().stream().allMatch(ArtifactReference::required),
+			"ArtifactReference 必须 required=true");
+	}
+
+	/** 6. 当前未修复：READ_ONLY mixed AI_STEP 无合格 analyst（KNOWN CURRENT FAILURE，不修）。 */
+	@Test
+	void blocker6_readOnlyMixedNoAnalyst_knownFailure() {
+		PlanVerificationHarness.verifyInvalid(planner,
+			"搜索 ToolExecutionService，读取相关文件，分析错误提示",
+			ExecutionMode.READ_ONLY, "/workspace", "READ_ONLY_AGENT_REQUIRED");
+		// KNOWN CURRENT FAILURE：README_ONLY naturalPlan AI_STEP 当前没有
+		// analysis+read-only agent 可分配（runtime snapshot 只有 coder/codex workspace-write）。
+		// 结构正确（search→read→AI→bookkeeping），失败纯粹来自 ExecutablePlanGuard 的
+		// READ_ONLY agent 契约 —— 与本轮 RUNTIME-VERIFY-V1 的 task-9f6ce61a 错误完全一致。
+		// 等待支柱 4（agent 分配统一）决策后翻转该断言。
+	}
+}
