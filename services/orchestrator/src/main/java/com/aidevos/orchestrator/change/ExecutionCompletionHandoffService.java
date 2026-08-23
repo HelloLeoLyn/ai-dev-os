@@ -39,7 +39,14 @@ public class ExecutionCompletionHandoffService {
         // 否则 Task 不提前 SUCCESS 时 ChangeSet 永不生成（原连锁矛盾）。
         if (task == null || task.getExecutionMode() != ExecutionMode.READ_WRITE) return Optional.empty();
         ExecutionWorkspace workspace = reviews.findWorkspace(taskId);
-        if (workspace == null || workspace.getStatus() != ExecutionWorkspaceStatus.COMPLETED) return Optional.empty();
+        // CHANGESET-HANDOFF-FIX-V2：PROMOTE 是 ChangeSet 生成前的正式流程步骤——
+        // workspace 在 review 通过并 PROMOTE 后为 PROMOTED（非 COMPLETED），
+        // 此时同样应生成 ChangeSet；只允许 COMPLETED 会导致 PROMOTED 后永不生成。
+        if (workspace == null
+                || (workspace.getStatus() != ExecutionWorkspaceStatus.COMPLETED
+                    && workspace.getStatus() != ExecutionWorkspaceStatus.PROMOTED)) {
+            return Optional.empty();
+        }
         String effectiveExecution = executionId == null || executionId.isBlank()
             ? workspace.getId() : executionId;
         Optional<ChangeSet> existing = changes.findByExecution(taskId, effectiveExecution);

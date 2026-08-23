@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import com.aidevos.orchestrator.change.ExecutionCompletionHandoffService;
 import com.aidevos.orchestrator.delivery.DeliveryFailureClass;
 import com.aidevos.orchestrator.delivery.DeliveryPipeline;
 import com.aidevos.orchestrator.delivery.DeliveryPipelineService;
@@ -28,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -144,5 +147,39 @@ class TaskCenterDeliveryBoundTest {
 
 		assertNotEquals(TaskStatus.SUCCESS, refreshed.orElseThrow().getStatus(),
 			"READ_WRITE Delivery FAILED 时 Task 不得假 SUCCESS");
+	}
+
+	/** CHANGESET-HANDOFF-FIX-V2：delivery-bound run SUCCESS + Task 保持 RUNNING 时，
+	 *  completionHandoff 必须被触发（不依赖状态/runId 变化守卫）。 */
+	@Test
+	void readWriteDeliveryBoundRunSuccessTriggersHandoffEvenWithoutStateChange() {
+		ExecutionCompletionHandoffService handoff = mock(ExecutionCompletionHandoffService.class);
+		service.setCompletionHandoff(handoff);
+		TaskRecord task = createApprovedTask(RW_PLAN, ExecutionMode.READ_WRITE);
+		succeedRun(RW_PLAN);
+		when(deliveryPipelineService.get(task.getTaskId())).thenReturn(null);
+
+		Optional<TaskRecord> refreshed = service.getTask(task.getTaskId());
+
+		assertNotEquals(TaskStatus.SUCCESS, refreshed.orElseThrow().getStatus(),
+			"READ_WRITE delivery-bound run SUCCESS 后 Task 不得 SUCCESS");
+		verify(handoff, times(1)).project(task.getTaskId(), "run-1");
+	}
+
+	/** CHANGESET-HANDOFF-FIX-V2：重复 refresh 每次都会触发 handoff；
+	 *  重复 ChangeSet 由 project() 内部按 executionId/workspaceId 查重避免。 */
+	@Test
+	void repeatedRefreshTriggersHandoffEachTimeButProjectIsIdempotent() {
+		ExecutionCompletionHandoffService handoff = mock(ExecutionCompletionHandoffService.class);
+		service.setCompletionHandoff(handoff);
+		TaskRecord task = createApprovedTask(RW_PLAN, ExecutionMode.READ_WRITE);
+		succeedRun(RW_PLAN);
+		when(deliveryPipelineService.get(task.getTaskId())).thenReturn(null);
+
+		service.getTask(task.getTaskId());
+		service.getTask(task.getTaskId());
+		service.getTask(task.getTaskId());
+
+		verify(handoff, times(3)).project(task.getTaskId(), "run-1");
 	}
 }

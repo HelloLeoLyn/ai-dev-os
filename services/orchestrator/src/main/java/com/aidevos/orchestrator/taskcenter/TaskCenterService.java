@@ -55,6 +55,11 @@ public class TaskCenterService {
 	private AnalysisProjectionCoordinator analysisProjectionCoordinator;
 	private ExecutionCompletionHandoffService completionHandoff;
 	private DeliveryPipelineService deliveryPipelineService;
+	// CHANGESET-HANDOFF-FIX-V2：project() 内部会 tasks.getTask() → refresh()，
+	// 若无重入保护会无限递归（refresh → project → getTask → refresh → ...）。
+	// handoff 进行中时不再重复触发；project() 幂等查重保证不重复生成。
+	private final ThreadLocal<Boolean> handoffInProgress =
+		ThreadLocal.withInitial(() -> Boolean.FALSE);
 
 	@Autowired(required = false)
 	public void setCompletionHandoff(@Lazy ExecutionCompletionHandoffService service) {
@@ -452,17 +457,38 @@ public class TaskCenterService {
 			if (nowSuccess && analysisProjectionCoordinator != null) {
 				analysisProjectionCoordinator.schedule(task.getTaskId());
 			}
-			// CLOSED-LOOP-FIX-V1：ChangeSet 生成不再依赖 task 已 SUCCESS——
-			// READ_WRITE run SUCCESS（含 delivery-bound）也应触发 handoff，否则 Task 不提前
-			// SUCCESS 时 ChangeSet 永不生成（原连锁矛盾）。
-			boolean runSucceeded = run.getStatus() == PlanRunStatus.SUCCESS;
-			boolean deliveryBound = isDeliveryBoundReadWrite(task, run);
-			if (completionHandoff != null
-					&& task.getExecutionMode() == ExecutionMode.READ_WRITE
-					&& runSucceeded
-					&& (nowSuccess || deliveryBound)) {
-				completionHandoff.project(task.getTaskId(), runId);
-			}
+		}
+		// CHANGESET-HANDOFF-FIX-V2：completionHandoff 不再依赖“状态/runId 变化”守卫。
+		// delivery-bound Task 在 approve() 时已 setPlanRunId，PlanRun SUCCESS 后状态保持
+		// RUNNING（before==status 且 beforeRunId==planRunId）→ 原守卫永不进入 → ChangeSet
+		// 永不生成（CHANGESET_HANDOFF_NOT_TRIGGERED）。改为基于业务状态投影独立触发：
+		// READ_WRITE + PlanRun SUCCESS 即调用 project()；project() 内部按 executionId/
+		// workspaceId 幂等查重，重复 refresh 不会重复生成 ChangeSet/pipeline。
+		// 重入保护：project() 内部会 tasks.getTask() → refresh() → 再次触发 project()，
+		// 必须防止无限递归（StackOverflowError）。
+		if (completionHandoff != null
+				&& task.getExecutionMode() == ExecutionMode.READ_WRITE
+				&& run.getStatus() == PlanRunStatus.SUCCESS) {
+			triggerCompletionHandoff(task.getTaskId(), runId);
+		}
+	}
+
+	/**
+	 * CHANGESET-HANDOFF-FIX-V2：带重入保护地触发 ChangeSet 生成。
+	 * project() 内部会 tasks.getTask() → refresh()，若此处不加保护会无限递归
+	 * （refresh → project → getTask → refresh → ... → StackOverflowError）。
+	 * 幂等性由 project() 内部按 executionId/workspaceId 查重保证。
+	 */
+	private void triggerCompletionHandoff(String taskId, String runId) {
+		if (completionHandoff == null || handoffInProgress.get()) {
+			return;
+		}
+		handoffInProgress.set(Boolean.TRUE);
+		try {
+			completionHandoff.project(taskId, runId);
+		}
+		finally {
+			handoffInProgress.set(Boolean.FALSE);
 		}
 	}
 
@@ -524,6 +550,11 @@ public class TaskCenterService {
 		if (isDeliveryBoundReadWrite(task, run)) {
 			applyDeliveryBoundSuccess(task, run);
 			repository.save(task);
+			// CHANGESET-HANDOFF-FIX-V2：FAILED 恢复的 delivery-bound 分支同样需要
+			// ChangeSet 才能推进 Delivery（与 refresh() 主路径同一根因——handoff 不得
+			// 依赖 Task 状态变化触发）。带重入保护，防 project() → getTask() → refresh()
+			// 无限递归。
+			triggerCompletionHandoff(task.getTaskId(), runId);
 			return;
 		}
 		task.markSuccess();
@@ -531,9 +562,7 @@ public class TaskCenterService {
 		if (analysisProjectionCoordinator != null) {
 			analysisProjectionCoordinator.schedule(task.getTaskId());
 		}
-		if (completionHandoff != null) {
-			completionHandoff.project(task.getTaskId(), runId);
-		}
+		triggerCompletionHandoff(task.getTaskId(), runId);
 	}
 
 	private Map<String, Object> planningMetadata(TaskRecord task, String workspacePath) {

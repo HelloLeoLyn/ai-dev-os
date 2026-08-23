@@ -119,14 +119,8 @@ public class FailureDiagnosisService {
 	// ==================== 阶段 H：正常 Gate 不误报 ====================
 
 	private boolean isWaitingApproval(TaskFailureEvidence evidence) {
-		if (evidence.pipeline() != null
-				&& evidence.pipeline().getStatus() == DeliveryStatus.WAITING_APPROVAL) {
-			return true;
-		}
-		if (evidence.failedExecution() != null) {
-			return false;
-		}
-		return false;
+		return evidence.pipeline() != null
+			&& evidence.pipeline().getStatus() == DeliveryStatus.WAITING_APPROVAL;
 	}
 
 	// ==================== Delivery 规则 ====================
