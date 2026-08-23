@@ -95,4 +95,116 @@ class NaturalGoalClassifierTest {
 			NaturalGoalClassifier.inferExecutionMode("READ_ONLY task 的完成语义是什么"),
 			"裸 READ_ONLY 字样不决定 mode");
 	}
+
+	// ==================== TOOL-FIRST-ROUTING-V1：确定性路由补齐 ====================
+
+	/** 1. git diff --check → VALIDATION（git.diff_check），不得被普通 git diff 抢匹配 */
+	@Test
+	void gitDiffCheckRoutesToValidationNotPlainDiff() {
+		var intents = NaturalGoalClassifier.classify("运行 git diff --check 检查空白错误");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "validation".equals(i.toolName()) && "diff_check".equals(i.command())),
+			"git diff --check 应路由到 validation/diff_check");
+		assertTrue(intents.stream().noneMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "git".equals(i.toolName()) && "diff".equals(i.command())),
+			"更具体规则优先：不得再产出普通 git diff");
+	}
+
+	/** 2. git diff → 仍是普通 deterministic git diff */
+	@Test
+	void gitDiffRoutesToPlainGitDiff() {
+		var intents = NaturalGoalClassifier.classify("运行 git diff 查看改动");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "git".equals(i.toolName()) && "diff".equals(i.command())),
+			"git diff 应保持普通 git diff 路由");
+	}
+
+	/** 3. git branch → deterministic，0 LLM */
+	@Test
+	void gitBranchRoutesToDeterministicTool() {
+		var intents = NaturalGoalClassifier.classify("运行 git branch 查看分支");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "git".equals(i.toolName()) && "branch".equals(i.command())),
+			"git branch 应路由到 deterministic git branch");
+	}
+
+	/** 4. git rev-parse HEAD → deterministic，0 LLM */
+	@Test
+	void gitRevParseRoutesToDeterministicTool() {
+		var intents = NaturalGoalClassifier.classify("运行 git rev-parse HEAD 查看当前提交");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "git".equals(i.toolName()) && "rev-parse".equals(i.command())),
+			"git rev-parse 应路由到 deterministic git rev-parse");
+	}
+
+	/** 5. 检查文件存在 → fs.exists，0 LLM */
+	@Test
+	void fileExistsCheckRoutesToFsTool() {
+		var intents = NaturalGoalClassifier.classify("检查文件 src/main/java/Foo.java 是否存在");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "fs".equals(i.toolName()) && "exists".equals(i.command())),
+			"检查文件存在应路由到 deterministic fs.exists");
+		assertEquals("src/main/java/Foo.java",
+			NaturalGoalClassifier.extractPath("检查文件 src/main/java/Foo.java 是否存在").orElseThrow());
+	}
+
+	/** 6. 检查目录存在 → deterministic，0 LLM */
+	@Test
+	void directoryExistsCheckRoutesToFsTool() {
+		var intents = NaturalGoalClassifier.classify("检查目录 target/classes 是否存在");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "fs".equals(i.toolName()) && "exists".equals(i.command())),
+			"检查目录存在应路由到 deterministic fs.exists");
+	}
+
+	/** 7. health/readiness URL → HTTP_HEALTH，0 LLM */
+	@Test
+	void healthUrlRoutesToHttpHealth() {
+		var intents = NaturalGoalClassifier.classify("检查 http://localhost:8080/health 健康状态");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "http".equals(i.toolName()) && "health".equals(i.command())),
+			"health URL 应路由到 deterministic HTTP_HEALTH");
+		assertEquals("http://localhost:8080/health",
+			NaturalGoalClassifier.extractUrl("检查 http://localhost:8080/health 健康状态").orElseThrow());
+	}
+
+	/** 8. pnpm build → deterministic frontend build，0 LLM */
+	@Test
+	void pnpmBuildRoutesToNpmBuild() {
+		var intents = NaturalGoalClassifier.classify("执行 pnpm build 构建前端");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "npm".equals(i.toolName()) && "build".equals(i.command())),
+			"pnpm build 应别名到 deterministic npm build");
+	}
+
+	/** 9. pnpm test → deterministic frontend test，0 LLM */
+	@Test
+	void pnpmTestRoutesToNpmTest() {
+		var intents = NaturalGoalClassifier.classify("执行 pnpm test 运行前端测试");
+		assertTrue(intents.stream().anyMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "npm".equals(i.toolName()) && "test".equals(i.command())),
+			"pnpm test 应别名到 deterministic npm test");
+	}
+
+	/** 10. 未知 shell command → 不允许任意执行（不产生任意命令 TOOL intent） */
+	@Test
+	void unknownShellCommandIsNotAllowedAsTool() {
+		var intents = NaturalGoalClassifier.classify("运行 rm -rf / 清理环境");
+		assertTrue(intents.stream().noneMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "shell".equals(i.toolName())),
+			"未知 shell 命令不得路由为任意执行工具");
+	}
+
+	/** 11. git commit / git push goal → 不得被新增为普通 TOOL_STEP（保持 Delivery authority 边界） */
+	@Test
+	void gitCommitPushStaysOutOfPlainToolRouting() {
+		var commitIntents = NaturalGoalClassifier.classify("git commit -m fix 提交改动");
+		assertTrue(commitIntents.stream().noneMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "git".equals(i.toolName()) && "commit".equals(i.command())),
+			"git commit 不得成为普通 TOOL_STEP（必须走 Delivery authority）");
+		var pushIntents = NaturalGoalClassifier.classify("git push origin main 推送远程");
+		assertTrue(pushIntents.stream().noneMatch(i -> i.kind() == NaturalGoalClassifier.Kind.TOOL
+				&& "git".equals(i.toolName()) && "push".equals(i.command())),
+			"git push 不得成为普通 TOOL_STEP（必须走 Delivery authority）");
+	}
 }

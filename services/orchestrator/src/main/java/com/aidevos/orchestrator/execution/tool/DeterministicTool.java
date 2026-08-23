@@ -12,7 +12,8 @@ public enum DeterministicTool {
 	SHELL,
 	HTTP_HEALTH,
 	WORKSPACE,
-	VALIDATION;
+	VALIDATION,
+	FS;
 
 	/**
 	 * Resolves a planner-declared tool name to the deterministic tool allowlist.
@@ -30,6 +31,7 @@ public enum DeterministicTool {
 			case "http", "health", "http_health" -> Optional.of(HTTP_HEALTH);
 			case "workspace" -> Optional.of(WORKSPACE);
 			case "validation" -> Optional.of(VALIDATION);
+			case "fs", "file" -> Optional.of(FS);
 			default -> Optional.empty();
 		};
 	}

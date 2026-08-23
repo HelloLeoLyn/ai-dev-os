@@ -126,6 +126,20 @@ public class HermesPlanner implements Planner {
 						NaturalGoalClassifier.extractTestTarget(request.goal())
 							.ifPresent(target -> toolArgs.put("testClass", target));
 					}
+					// TOOL-FIRST-ROUTING-V1：fs.exists 需要显式路径，提取不到时 fail closed。
+					if ("fs".equals(intent.toolName()) && "exists".equals(intent.command())) {
+						String path = NaturalGoalClassifier.extractPath(request.goal())
+							.orElseThrow(() -> new IllegalArgumentException(
+								"fs.exists requires an explicit path target in the goal"));
+						toolArgs.put("args", List.of(path));
+					}
+					// TOOL-FIRST-ROUTING-V1：HTTP_HEALTH 需要显式 URL，提取不到时 fail closed。
+					if ("http".equals(intent.toolName()) && "health".equals(intent.command())) {
+						String url = NaturalGoalClassifier.extractUrl(request.goal())
+							.orElseThrow(() -> new IllegalArgumentException(
+								"http health requires an explicit URL in the goal"));
+						toolArgs.put("url", url);
+					}
 					yield new PlanStep(id, stepTitle(intent), stepTitle(intent),
 						StepStatus.PLANNED, coder, Map.copyOf(toolParameters), List.of(),
 						"deterministic", intent.toolName(), toolArgs, List.of(),
@@ -181,6 +195,12 @@ public class HermesPlanner implements Planner {
 		}
 		if ("git".equals(intent.toolName())) {
 			return "git " + intent.command();
+		}
+		if ("validation".equals(intent.toolName())) {
+			return "git diff --check";
+		}
+		if ("fs".equals(intent.toolName())) {
+			return "Check file existence";
 		}
 		return "Health check";
 	}

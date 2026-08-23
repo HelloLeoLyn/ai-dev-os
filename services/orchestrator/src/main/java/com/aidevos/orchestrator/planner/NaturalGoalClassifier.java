@@ -2,9 +2,12 @@ package com.aidevos.orchestrator.planner;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.aidevos.orchestrator.taskcenter.ExecutionMode;
@@ -32,13 +35,18 @@ public final class NaturalGoalClassifier {
 			boolean wordBoundary) {
 	}
 
-	private record Matched(StepIntent intent, int index) {
+	private record Matched(StepIntent intent, int index, String keyword) {
 	}
 
 	private static final List<Candidate> CANDIDATES = List.of(
 		new Candidate("git status", Kind.TOOL, "git", "status", false),
+		new Candidate("git diff --check", Kind.TOOL, "validation", "diff_check", false),
 		new Candidate("git diff", Kind.TOOL, "git", "diff", false),
 		new Candidate("git log", Kind.TOOL, "git", "log", false),
+		new Candidate("git branch", Kind.TOOL, "git", "branch", false),
+		new Candidate("git rev-parse", Kind.TOOL, "git", "rev-parse", false),
+		new Candidate("current head", Kind.TOOL, "git", "rev-parse", false),
+		new Candidate("git head", Kind.TOOL, "git", "rev-parse", false),
 		new Candidate("编译", Kind.TOOL, "maven", "compile", false),
 		new Candidate("compile", Kind.TOOL, "maven", "compile", true),
 		new Candidate("单元测试", Kind.TOOL, "maven", "test", false),
@@ -47,12 +55,20 @@ public final class NaturalGoalClassifier {
 		new Candidate("test", Kind.TOOL, "maven", "test", true),
 		new Candidate("npm build", Kind.TOOL, "npm", "build", false),
 		new Candidate("npm test", Kind.TOOL, "npm", "test", false),
+		new Candidate("pnpm build", Kind.TOOL, "npm", "build", false),
+		new Candidate("pnpm test", Kind.TOOL, "npm", "test", false),
 		new Candidate("前端构建", Kind.TOOL, "npm", "build", false),
 		new Candidate("前端 build", Kind.TOOL, "npm", "build", false),
 		new Candidate("build 前端", Kind.TOOL, "npm", "build", false),
 		new Candidate("health", Kind.TOOL, "http", "health", true),
 		new Candidate("readiness", Kind.TOOL, "http", "health", true),
 		new Candidate("健康检查", Kind.TOOL, "http", "health", false),
+		new Candidate("curl", Kind.TOOL, "http", "health", true),
+		new Candidate("检查文件", Kind.TOOL, "fs", "exists", false),
+		new Candidate("文件是否存在", Kind.TOOL, "fs", "exists", false),
+		new Candidate("检查目录", Kind.TOOL, "fs", "exists", false),
+		new Candidate("目录是否存在", Kind.TOOL, "fs", "exists", false),
+		new Candidate("file exists", Kind.TOOL, "fs", "exists", false),
 		new Candidate("人工确认", Kind.HUMAN_GATE, null, null, false),
 		new Candidate("人工审核", Kind.HUMAN_GATE, null, null, false),
 		new Candidate("审批", Kind.HUMAN_GATE, null, null, false),
@@ -84,12 +100,22 @@ public final class NaturalGoalClassifier {
 			int index = indexOf(text, candidate);
 			if (index >= 0) {
 				matches.add(new Matched(new StepIntent(candidate.kind(), candidate.toolName(),
-					candidate.command()), index));
+					candidate.command()), index, candidate.keyword()));
 			}
 		}
-		matches.sort(Comparator.comparingInt(Matched::index));
-		Set<StepIntent> seen = new HashSet<>();
+		// TOOL-FIRST-ROUTING-V1：更具体规则优先——同一位置只保留 keyword 最长的匹配，
+		// 不允许 substring 抢匹配（如 "git diff --check" 优先于 "git diff"）。
+		Map<Integer, Matched> longestByIndex = new java.util.HashMap<>();
 		for (Matched matched : matches) {
+			Matched existing = longestByIndex.get(matched.index());
+			if (existing == null || matched.keyword().length() > existing.keyword().length()) {
+				longestByIndex.put(matched.index(), matched);
+			}
+		}
+		List<Matched> ordered = new ArrayList<>(longestByIndex.values());
+		ordered.sort(Comparator.comparingInt(Matched::index));
+		Set<StepIntent> seen = new HashSet<>();
+		for (Matched matched : ordered) {
 			if (seen.add(matched.intent())) {
 				intents.add(matched.intent());
 			}
@@ -166,6 +192,45 @@ public final class NaturalGoalClassifier {
 	private static final Pattern TEST_CLASS_PATTERN = Pattern.compile(
 		"([A-Z][A-Za-z0-9]*(?:Test|Tests|Spec))\\b(?:\\.java)?"
 			+ "|([A-Z][A-Za-z0-9]*IT)\\.java");
+
+	private static final Pattern PATH_PATTERN = Pattern.compile(
+		"(?:检查)?(?:文件|目录|文件夹)\\s*([^\\s，。]+?)\\s*(?:是否)?存在"
+			+ "|file\\s+([^\\s]+?)\\s+exists");
+
+	private static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\s，。]+|localhost:[0-9]+[^\\s，。]*");
+
+	/**
+	 * TOOL-FIRST-ROUTING-V1：从自然语言 goal 提取相对路径（文件/目录存在检查用）。
+	 * 例："检查文件 src/main/java/Foo.java 是否存在" → "src/main/java/Foo.java"。
+	 * 提取不到返回 empty，调用方必须 fail-closed（不得编造路径）。
+	 */
+	public static java.util.Optional<String> extractPath(String goal) {
+		if (goal == null || goal.isBlank()) {
+			return java.util.Optional.empty();
+		}
+		Matcher matcher = PATH_PATTERN.matcher(goal);
+		if (matcher.find()) {
+			String path = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+			if (path != null && !path.isBlank()) {
+				return java.util.Optional.of(path.trim());
+			}
+		}
+		return java.util.Optional.empty();
+	}
+
+	/**
+	 * TOOL-FIRST-ROUTING-V1：从自然语言 goal 提取 health check URL。
+	 * 例："curl http://localhost:8080/health" → "http://localhost:8080/health"。
+	 * 提取不到返回 empty，调用方必须 fail-closed。
+	 */
+	public static java.util.Optional<String> extractUrl(String goal) {
+		if (goal == null || goal.isBlank()) {
+			return java.util.Optional.empty();
+		}
+		Matcher matcher = URL_PATTERN.matcher(goal);
+		return matcher.find() ? java.util.Optional.of(matcher.group(0).trim())
+			: java.util.Optional.empty();
+	}
 
 	/**
 	 * Structurally extracts an explicit test class name from a natural language

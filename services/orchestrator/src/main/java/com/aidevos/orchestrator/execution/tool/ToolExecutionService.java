@@ -4,6 +4,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -51,6 +53,9 @@ public class ToolExecutionService {
 			if (request.tool() == DeterministicTool.HTTP_HEALTH) {
 				return executeHealth(request, started);
 			}
+			if (request.tool() == DeterministicTool.FS) {
+				return executeExists(request, started);
+			}
 			CommandOptions options = new CommandOptions();
 			options.setCommand(command(request));
 			options.setWorkingDirectory(request.workdir());
@@ -67,6 +72,29 @@ public class ToolExecutionService {
 				exception.getMessage(), Duration.between(started, Instant.now()).toMillis(),
 				classifier.classify(request.tool(), exception));
 		}
+	}
+
+	private ToolExecutionResult executeExists(ToolExecutionRequest request, Instant started) {
+		List<String> args = request.arguments();
+		if (args.isEmpty()) {
+			return new ToolExecutionResult(request.tool(), false, -1, null,
+				"FS exists requires a path argument", 0, FailureClass.UNKNOWN);
+		}
+		String relative = args.get(0);
+		if (request.workdir() == null || request.workdir().isBlank()) {
+			return new ToolExecutionResult(request.tool(), false, -1, null,
+				"FS exists requires a working directory", 0, FailureClass.UNKNOWN);
+		}
+		Path root = Path.of(request.workdir()).toAbsolutePath().normalize();
+		Path target = root.resolve(relative).normalize();
+		if (Path.of(relative).isAbsolute() || !target.startsWith(root)) {
+			return new ToolExecutionResult(request.tool(), false, -1, null,
+				"FS exists path escapes workspace", 0, FailureClass.PERMISSION_DENIED);
+		}
+		boolean exists = Files.exists(target);
+		return new ToolExecutionResult(request.tool(), exists, exists ? 0 : 1,
+			Boolean.toString(exists), null, Duration.between(started, Instant.now()).toMillis(),
+			exists ? null : FailureClass.UNKNOWN);
 	}
 
 	private ToolExecutionResult executeHealth(ToolExecutionRequest request, Instant started) {
@@ -95,13 +123,20 @@ public class ToolExecutionService {
 	private List<String> command(ToolExecutionRequest request) {
 		List<String> args = request.arguments();
 		return switch (request.tool()) {
-			case GIT -> prepend("git", args.isEmpty() ? List.of("status") : args);
+			case GIT -> {
+				// TOOL-FIRST-ROUTING-V1：rev-parse 无参数时固定补 HEAD（git rev-parse 必须有参数）。
+				if (args.size() == 1 && "rev-parse".equals(args.get(0))) {
+					yield List.of("git", "rev-parse", "HEAD");
+				}
+				yield prepend("git", args.isEmpty() ? List.of("status") : args);
+			}
 			case MAVEN -> prepend("mvn", args);
 			case NPM -> prepend("npm", args);
 			case SHELL -> List.of("sh", "-c", String.join(" ", args));
 			case WORKSPACE -> List.of("git", "status", "--porcelain");
 			case VALIDATION -> List.of("git", "diff", "--check");
 			case HTTP_HEALTH -> throw new IllegalStateException("HTTP_HEALTH is executed directly");
+			case FS -> throw new IllegalStateException("FS is executed directly");
 		};
 	}
 
