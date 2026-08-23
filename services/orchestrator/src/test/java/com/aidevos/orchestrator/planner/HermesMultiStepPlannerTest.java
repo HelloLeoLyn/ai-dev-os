@@ -66,7 +66,11 @@ class HermesMultiStepPlannerTest {
 
 		PlanDraft draft = planner.plan(request);
 
-		assertEquals(1, draft.steps().size());
+		// READ-ONLY-ANALYST-AGENT-V1："Analyze only" 被 needsAiSynthesis（analy）识别为
+		// AI 分析 intent → 走 naturalPlan（AI_STEP + bookkeeping），不再是 fallback 单步。
+		assertEquals(List.of("AI_STEP", "SYSTEM_STEP"),
+			draft.steps().stream().map(s -> s.executionType().name()).toList(),
+			"分析类 goal 生成 AI_STEP + bookkeeping");
 		assertEquals("step-1", draft.steps().getFirst().id());
 	}
 

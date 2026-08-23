@@ -1,6 +1,7 @@
 package com.aidevos.orchestrator.planner;
 
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import com.aidevos.orchestrator.plan.ArtifactReference;
 import com.aidevos.orchestrator.plan.Dependency;
+import com.aidevos.orchestrator.plan.PlanSnapshot;
 import com.aidevos.orchestrator.plan.PlanStep;
 import com.aidevos.orchestrator.plan.StepExecutionType;
 import com.aidevos.orchestrator.taskcenter.ExecutionMode;
@@ -43,16 +45,16 @@ class PlanVerificationHarnessTest {
 				"git branch", ExecutionMode.READ_ONLY, "/workspace",
 				true, null,
 				List.of("TOOL_STEP", "SYSTEM_STEP")),
-			// B. READ_ONLY project analysis（短路路径，需要 analysis/read-only analyst agent）
+			// B. READ_ONLY project analysis（analyst selection 统一后 → analyst → VALID）
 			Arguments.of("B. READ_ONLY project analysis",
 				"分析项目结构", ExecutionMode.READ_ONLY, "/workspace",
-				false, "PROJECT_ANALYSIS_AGENT_REQUIRED",
+				true, null,
 				List.of("AI_STEP")),
-			// C. READ_ONLY mixed（search→read→AI→bookkeeping，当前缺 READ_ONLY analyst）
+			// C. READ_ONLY mixed（search→read→AI analysis→bookkeeping → analyst → VALID）
 			Arguments.of("C. READ_ONLY mixed",
 				"搜索 ToolExecutionService，读取相关文件，分析错误提示",
 				ExecutionMode.READ_ONLY, "/workspace",
-				false, "READ_ONLY_AGENT_REQUIRED",
+				true, null,
 				List.of("TOOL_STEP", "TOOL_STEP", "AI_STEP", "SYSTEM_STEP")),
 			// D. READ_WRITE mixed（search→read→AI change→compile→diff-check）
 			Arguments.of("D. READ_WRITE mixed",
@@ -177,16 +179,86 @@ class PlanVerificationHarnessTest {
 			"ArtifactReference 必须 required=true");
 	}
 
-	/** 6. 当前未修复：READ_ONLY mixed AI_STEP 无合格 analyst（KNOWN CURRENT FAILURE，不修）。 */
+	/** 6. READ-ONLY-ANALYST-AGENT-V1 已修复：README_ONLY mixed AI_STEP 现在分配 analyst → VALID。
+	 * 同时验证 artifact capability 对齐（codex-result，消除 EXPECTED_ARTIFACT_UNSUPPORTED_BY_EXECUTOR）。 */
 	@Test
-	void blocker6_readOnlyMixedNoAnalyst_knownFailure() {
+	void blocker6_readOnlyMixedAssignsAnalyst_valid() {
+		PlanVerificationHarness.VerificationResult result =
+			PlanVerificationHarness.verifyValid(planner,
+				"搜索 ToolExecutionService，读取相关文件，分析错误提示",
+				ExecutionMode.READ_ONLY, "/workspace");
+		PlanStep ai = result.draft().steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		assertEquals("analyst", ai.assignment().agentName(),
+			"README_ONLY AI_STEP 必须分配 analyst");
+		assertFalse(ai.requiresWorkspaceChange(), "README_ONLY AI_STEP 不得要求 workspace change");
+		// artifact capability 对齐：codex-result/text/plain（CodexExecutor 支持）
+		assertEquals("codex-result", ai.expectedArtifacts().getFirst().type(),
+			"README_ONLY 产物必须是 codex-result（与 CodexExecutor 支持一致）");
+	}
+
+	/** 6d. READ_ONLY pure AI analysis（无 TOOL）→ analyst → VALID。 */
+	@Test
+	void readOnlyPureAiAnalysisAssignsAnalyst() {
+		PlanVerificationHarness.VerificationResult result =
+			PlanVerificationHarness.verifyValid(planner,
+				"分析这个项目的整体架构",
+				ExecutionMode.READ_ONLY, "/workspace");
+		PlanStep ai = result.draft().steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		assertEquals("analyst", ai.assignment().agentName(),
+			"纯 READ_ONLY AI analysis 必须分配 analyst");
+		assertEquals("codex-result", ai.expectedArtifacts().getFirst().type());
+	}
+
+	/** 6e. READ_WRITE AI change → coder（不切 analyst）。 */
+	@Test
+	void readWriteAiChangeAssignsCoder() {
+		PlanVerificationHarness.VerificationResult result =
+			PlanVerificationHarness.verifyValid(planner,
+				"修复 UserService 的导入错误",
+				ExecutionMode.READ_WRITE, "/workspace");
+		PlanStep ai = result.draft().steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		assertEquals("coder", ai.assignment().agentName(),
+			"READ_WRITE AI_CHANGE 必须分配 coder");
+		assertTrue(ai.requiresWorkspaceChange(), "READ_WRITE AI_CHANGE 要求 workspace change");
+	}
+
+	/** 7. 环境无合格 analyst（只有 workspace-write coder）→ planner fail-closed：PROJECT_ANALYSIS_AGENT_REQUIRED。
+	 * （guard 层 coder 冒充只读的 READ_ONLY_AGENT_REQUIRED 由 ExecutablePlanGuardTest 覆盖） */
+	@Test
+	void blocker6b_noAnalystInEnvironment_failsClosed_invalid() {
+		PlanSnapshot coderOnly = new PlanSnapshot(
+			List.of(new PlanSnapshot.AgentSnapshot("coder", "codex",
+				List.of("coding", "git"), "workspace-write", true)),
+			Set.of("coding", "git"), List.of(), Set.of("codex"), "policy-v1",
+			PlanVerificationHarness.planningMetadata(ExecutionMode.READ_ONLY, "/workspace"));
 		PlanVerificationHarness.verifyInvalid(planner,
 			"搜索 ToolExecutionService，读取相关文件，分析错误提示",
-			ExecutionMode.READ_ONLY, "/workspace", "READ_ONLY_AGENT_REQUIRED");
-		// KNOWN CURRENT FAILURE：README_ONLY naturalPlan AI_STEP 当前没有
-		// analysis+read-only agent 可分配（runtime snapshot 只有 coder/codex workspace-write）。
-		// 结构正确（search→read→AI→bookkeeping），失败纯粹来自 ExecutablePlanGuard 的
-		// READ_ONLY agent 契约 —— 与本轮 RUNTIME-VERIFY-V1 的 task-9f6ce61a 错误完全一致。
-		// 等待支柱 4（agent 分配统一）决策后翻转该断言。
+			ExecutionMode.READ_ONLY, "/workspace", coderOnly,
+			"PROJECT_ANALYSIS_AGENT_REQUIRED");
+	}
+
+	/** 8. analyst 缺 analysis capability → planner 找不到合格 analyst → fail-closed。
+	 * （guard 层 PROJECT_ANALYSIS_CAPABILITY_REQUIRED 由 ExecutablePlanGuardTest 覆盖） */
+	@Test
+	void blocker6c_analystWithoutAnalysisCapability_invalid() {
+		PlanSnapshot badAnalyst = new PlanSnapshot(
+			List.of(
+				new PlanSnapshot.AgentSnapshot("coder", "codex",
+					List.of("coding", "git"), "standard", true),
+				new PlanSnapshot.AgentSnapshot("analyst", "codex",
+					List.of("read-only"), "read-only", true)),
+			Set.of("coding", "git", "read-only"), List.of(), Set.of("codex"),
+			"policy-v1",
+			PlanVerificationHarness.planningMetadata(ExecutionMode.READ_ONLY, "/workspace"));
+		PlanVerificationHarness.verifyInvalid(planner,
+			"搜索 ToolExecutionService，读取相关文件，分析错误提示",
+			ExecutionMode.READ_ONLY, "/workspace", badAnalyst,
+			"PROJECT_ANALYSIS_AGENT_REQUIRED");
 	}
 }

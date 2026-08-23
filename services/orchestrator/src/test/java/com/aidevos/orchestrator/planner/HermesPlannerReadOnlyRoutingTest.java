@@ -54,8 +54,8 @@ class HermesPlannerReadOnlyRoutingTest {
 				&& "workspace-write".equals(step.parameters().get("sandbox")),
 			"READ_ONLY AI step 不得携带 workspace-write sandbox");
 		assertEquals(1, step.expectedArtifacts().size());
-		assertEquals("result", step.expectedArtifacts().getFirst().type(),
-			"READ_ONLY 产物为 result（Analysis/Report），不是 changes.patch");
+		assertEquals("codex-result", step.expectedArtifacts().getFirst().type(),
+			"READ_ONLY 产物为 codex-result（与 CodexExecutor 支持一致），不是 changes.patch");
 	}
 
 	/** 2. READ_WRITE Coding 目标 → 行为保持不变（workspace-write + changes.patch） */

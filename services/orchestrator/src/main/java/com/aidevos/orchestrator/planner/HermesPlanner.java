@@ -278,18 +278,27 @@ public class HermesPlanner implements Planner {
 			}
 			PlanStep step = switch (intent.kind()) {
 				case AI -> {
+					// READ-ONLY-ANALYST-AGENT-V1：README_ONLY AI_STEP（analysis/synthesis）
+					// 统一分配 analyst（与 project-analysis 短路路径同一 selection 逻辑，
+					// 消除两套 agent 分配）；README_WRITE AI_CHANGE 仍用 coder。
+					AgentAssignment aiAssignment = readWrite
+						? coder
+						: selectReadOnlyAnalyst(request.snapshot());
 					Map<String, Object> aiParameters = readWrite
 						? Map.of("sandbox", "workspace-write")
-						: Map.of();
+						: Map.of("sandbox", "read-only");
+					// READ-ONLY-ANALYST-AGENT-V1：README_ONLY 产物与 CodexExecutor 实际支持一致
+					// （codex-result/text/plain），与 projectAnalysisPlan 统一，消除
+					// EXPECTED_ARTIFACT_UNSUPPORTED_BY_EXECUTOR。
 					List<ExpectedArtifact> aiArtifacts = readWrite ? coderExpectedArtifacts()
-						: List.of(new ExpectedArtifact("result", "result", "application/json",
-							true, 1));
+						: List.of(new ExpectedArtifact("codex-result", "codex-result.txt",
+							"text/plain", true, 1));
 					// PLANNER-PIPELINE-CONSOLIDATION-V1：AI_STEP 统一消费前序 PRE_AI 工具产物
 					// （producer/consumer contract），README_ONLY 与 READ_WRITE 一致；
 					// 纯 AI plan（preAiArtifacts 为空）保持 inputArtifacts 为空。
 					List<ArtifactReference> aiInputs = List.copyOf(preAiArtifacts);
 					yield new PlanStep(id, "Modify code", request.goal(),
-						StepStatus.PLANNED, coder, aiParameters,
+						StepStatus.PLANNED, aiAssignment, aiParameters,
 						aiInputs, null, null, Map.of(), aiArtifacts,
 						RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, readWrite,
 						StepExecutionType.AI_STEP);
@@ -504,16 +513,9 @@ public class HermesPlanner implements Planner {
 	}
 
 	private PlanDraft projectAnalysisPlan(PlanningRequest request) {
-		PlanSnapshot.AgentSnapshot analyst = request.snapshot() == null ? null
-			: request.snapshot().agents().stream()
-				.filter(PlanSnapshot.AgentSnapshot::enabled)
-				.filter(agent -> agent.capabilities().contains("analysis"))
-				.filter(agent -> !"mock".equals(agent.executor()))
-				.filter(agent -> "read-only".equals(agent.permissionLevel()))
-				.findFirst().orElse(null);
-		AgentAssignment assignment = analyst == null
-			? new AgentAssignment(null, List.of("analysis", "read-only"), List.of())
-			: new AgentAssignment(analyst.name(), List.of("analysis", "read-only"), List.of());
+		// READ-ONLY-ANALYST-AGENT-V1：project-analysis 与自然语言 READ_ONLY AI_STEP
+		// 共用同一 analyst selection（单一分配逻辑，不保留两套）。
+		AgentAssignment assignment = selectReadOnlyAnalyst(request.snapshot());
 		PlanStep step = new PlanStep("analyze-project", "Analyze project", request.goal(),
 			StepStatus.PLANNED, assignment,
 			Map.of("sandbox", "read-only"), List.of(), null, null, Map.of(),
@@ -522,6 +524,25 @@ public class HermesPlanner implements Planner {
 		return new PlanDraft("plan-" + request.requestId(), 1, request.goal(), List.of(step),
 			List.of(), request.snapshot(), name(), request.model(), request.promptVersion(),
 			request.metadata());
+	}
+
+	/**
+	 * READ-ONLY-ANALYST-AGENT-V1：统一 READ_ONLY analysis agent selection。
+	 * 从 snapshot 中选择 analysis capability + read-only permission + 非 mock executor
+	 * 的启用 agent（analyst profile，见 agents.yaml）；找不到时 fail-closed
+	 * （assignment 无 agentName，由 PlanValidator/ExecutablePlanGuard 拒绝）。
+	 */
+	private static AgentAssignment selectReadOnlyAnalyst(PlanSnapshot snapshot) {
+		PlanSnapshot.AgentSnapshot analyst = snapshot == null ? null
+			: snapshot.agents().stream()
+				.filter(PlanSnapshot.AgentSnapshot::enabled)
+				.filter(agent -> agent.capabilities().contains("analysis"))
+				.filter(agent -> !"mock".equals(agent.executor()))
+				.filter(agent -> "read-only".equals(agent.permissionLevel()))
+				.findFirst().orElse(null);
+		return analyst == null
+			? new AgentAssignment(null, List.of("analysis", "read-only"), List.of())
+			: new AgentAssignment(analyst.name(), List.of("analysis", "read-only"), List.of());
 	}
 
 	private PlanDraft multiStepPlan(PlanningRequest request) {

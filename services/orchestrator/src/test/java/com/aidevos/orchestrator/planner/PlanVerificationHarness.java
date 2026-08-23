@@ -40,13 +40,21 @@ public final class PlanVerificationHarness {
 	private PlanVerificationHarness() {
 	}
 
-	/** 与运行环境等价的 runtime snapshot：coder/codex (coding+git, workspace-write)。 */
+	/**
+	 * 与运行环境等价的 runtime snapshot（对齐 agents.yaml 正式 agent pool）：
+	 * - coder：codex / coding+git / standard permission（READ_WRITE AI_CHANGE）
+	 * - analyst：codex / analysis+read-only / read-only permission（README_ONLY AI_STEP）
+	 * capabilities/executors 与 PlanSnapshotFactory.capture 的聚合逻辑一致。
+	 */
 	public static PlanSnapshot runtimeSnapshot(Map<String, Object> plannerMetadata) {
 		return new PlanSnapshot(
-			List.of(new PlanSnapshot.AgentSnapshot("coder", "codex",
-				List.of("coding", "git"), "workspace-write", true)),
-			Set.of("coding", "git"), List.of(), Set.of("codex"), "policy-v1",
-			plannerMetadata);
+			List.of(
+				new PlanSnapshot.AgentSnapshot("coder", "codex",
+					List.of("coding", "git"), "standard", true),
+				new PlanSnapshot.AgentSnapshot("analyst", "codex",
+					List.of("analysis", "read-only"), "read-only", true)),
+			Set.of("coding", "git", "analysis", "read-only"), List.of(), Set.of("codex"),
+			"policy-v1", plannerMetadata);
 	}
 
 	/** 与 TaskCenterService.planningMetadata 等价的 metadata（README_ONLY+workspace → taskType=project-analysis）。 */
@@ -76,10 +84,16 @@ public final class PlanVerificationHarness {
 	/** 与 PlannerService.createPlan 等价的 request（snapshot 用 runtime 等价，不走 factory）。 */
 	public static PlanningRequest formalRequest(String goal, ExecutionMode mode,
 			String workspacePath) {
+		return formalRequest(goal, mode, workspacePath, runtimeSnapshot(
+			planningMetadata(mode, workspacePath)));
+	}
+
+	/** 自定义 snapshot 版本的 formalRequest（用于无 analyst / 错误 agent 等负向场景）。 */
+	public static PlanningRequest formalRequest(String goal, ExecutionMode mode,
+			String workspacePath, PlanSnapshot snapshot) {
 		Map<String, Object> metadata = planningMetadata(mode, workspacePath);
 		return new PlanningRequest("task-verify", goal, HermesPlanner.NAME, null,
-			"prompt-v1", planningInput(mode, workspacePath), runtimeSnapshot(metadata),
-			metadata);
+			"prompt-v1", planningInput(mode, workspacePath), snapshot, metadata);
 	}
 
 	/** 统一验证结果：PlanDraft + Plan + PlanValidator 结果 + Guard 结果。 */
@@ -100,7 +114,14 @@ public final class PlanVerificationHarness {
 	/** 完整等价链路：plan → toPlan → PlanValidator.validate → ExecutablePlanGuard.errors。 */
 	public static VerificationResult verify(HermesPlanner planner, String goal,
 			ExecutionMode mode, String workspacePath) {
-		PlanningRequest request = formalRequest(goal, mode, workspacePath);
+		return verify(planner, goal, mode, workspacePath,
+			runtimeSnapshot(planningMetadata(mode, workspacePath)));
+	}
+
+	/** 自定义 snapshot 版本的完整等价链路（负向场景用）。 */
+	public static VerificationResult verify(HermesPlanner planner, String goal,
+			ExecutionMode mode, String workspacePath, PlanSnapshot snapshot) {
+		PlanningRequest request = formalRequest(goal, mode, workspacePath, snapshot);
 		PlanDraft draft = planner.plan(request);
 		Plan plan = draft.toPlan();
 		PlanValidationResult validation = new PlanValidator().validate(plan);
@@ -121,6 +142,18 @@ public final class PlanVerificationHarness {
 	public static VerificationResult verifyInvalid(HermesPlanner planner, String goal,
 			ExecutionMode mode, String workspacePath, String expectedErrorCode) {
 		VerificationResult result = verify(planner, goal, mode, workspacePath);
+		assertFalse(result.valid(), "expected plan to be rejected, but it was valid");
+		assertTrue(result.allErrors().stream()
+				.anyMatch(error -> error.startsWith(expectedErrorCode)),
+			"expected error code '" + expectedErrorCode + "' in " + result.allErrors());
+		return result;
+	}
+
+	/** 自定义 snapshot 版本：断言被拒绝且包含指定错误码（无 analyst / 错误 agent 负向场景）。 */
+	public static VerificationResult verifyInvalid(HermesPlanner planner, String goal,
+			ExecutionMode mode, String workspacePath, PlanSnapshot snapshot,
+			String expectedErrorCode) {
+		VerificationResult result = verify(planner, goal, mode, workspacePath, snapshot);
 		assertFalse(result.valid(), "expected plan to be rejected, but it was valid");
 		assertTrue(result.allErrors().stream()
 				.anyMatch(error -> error.startsWith(expectedErrorCode)),

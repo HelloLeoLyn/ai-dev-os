@@ -608,13 +608,23 @@ class HermesPlannerToolRoutingPrecedenceTest {
 		}
 	}
 
-	/** 统一规则集成：README_ONLY mixed plan 送入 PlanValidator → valid 且无 DEPENDENCY_DUPLICATE。 */
+	/** 统一规则集成：README_ONLY mixed plan 送入 PlanValidator → valid 且无 DEPENDENCY_DUPLICATE。
+	 * READ-ONLY-ANALYST-AGENT-V1：snapshot 需含 analyst（READ_ONLY AI_STEP 分配 analyst）。 */
 	@Test
 	void readOnlyMixedPlanPassesPlanValidator() {
+		// fullSnapshot() + analyst：README_ONLY AI_STEP 现在分配 analyst（codex/analysis/read-only）
+		PlanSnapshot analystSnapshot = new PlanSnapshot(
+			List.of(
+				new PlanSnapshot.AgentSnapshot("coder", "codex",
+					List.of("coding", "git"), "standard", true),
+				new PlanSnapshot.AgentSnapshot("analyst", "codex",
+					List.of("analysis", "read-only"), "read-only", true)),
+			Set.of("coding", "git", "analysis", "read-only"), List.of(), Set.of("codex"),
+			"policy-v1", Map.of("executionMode", "READ_ONLY", "taskType", "project-analysis"));
 		PlanningRequest request = new PlanningRequest("task-x",
 			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，分析错误提示",
-			HermesPlanner.NAME, null, "prompt-v1", Map.of(), fullSnapshot(),
-			Map.of("executionMode", "READ_ONLY"));
+			HermesPlanner.NAME, null, "prompt-v1", Map.of(), analystSnapshot,
+			Map.of("executionMode", "READ_ONLY", "taskType", "project-analysis"));
 
 		PlanDraft draft = planner.plan(request);
 
