@@ -59,12 +59,19 @@ public class KnownFailureService {
 		if (audit == null) {
 			return;
 		}
+		// FAILURE-DIAGNOSTICS-V1：审计事件携带完整诊断信息（含脱敏后的 rootCause/evidence），
+		// 服务端日志/审计直接可见，不再需要另查 DB。
 		audit.taskEvent(EventType.FAILURE_DIAGNOSED, taskId, null, "DIAGNOSED",
 			"Failure diagnosed: " + diagnosis.code(), Map.of(
 				"fingerprint", diagnosis.fingerprint(),
 				"code", diagnosis.code(),
+				"errorCode", diagnosis.errorCode() == null ? "" : diagnosis.errorCode(),
+				"exceptionType", diagnosis.exceptionType() == null ? "" : diagnosis.exceptionType(),
 				"category", diagnosis.category() == null ? "" : diagnosis.category().name(),
 				"stage", diagnosis.stage() == null ? "" : diagnosis.stage(),
+				"rootCause", diagnosis.rootCause() == null ? "" : diagnosis.rootCause(),
+				"evidence", String.join(" | ", diagnosis.evidence() == null
+					? java.util.List.of() : diagnosis.evidence()),
 				"knownFailure", String.valueOf(known)));
 	}
 

@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { getPlanApproval } from '../api/planApprovals'
-import { getTask } from '../api/tasks'
+import { getTaskDetails } from '../api/tasks'
 import type { PlanApprovalRequest } from '../types/planApproval'
 import type { TaskRecord } from '../types/task'
 
@@ -18,8 +18,10 @@ export function useTaskContext() {
     loading.value = true
     errorMessage.value = null
     try {
-      task.value = await getTask(taskId)
-      approval.value = await getTaskApproval(task.value)
+      // FAILURE-DIAGNOSTICS-V1：详情聚合端点一次返回 Task + 失败诊断。
+      const details = await getTaskDetails(taskId)
+      task.value = details.task
+      approval.value = await getTaskApproval(details.task)
     } catch (error) {
       task.value = null
       approval.value = null

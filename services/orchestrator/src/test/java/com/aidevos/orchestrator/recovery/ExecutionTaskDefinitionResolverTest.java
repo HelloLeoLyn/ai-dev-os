@@ -85,7 +85,7 @@ class ExecutionTaskDefinitionResolverTest {
 
 	private FailureDiagnosis diagnosis(String fingerprint) {
 		return new FailureDiagnosis(TASK_ID, "EXECUTION", "stage", null,
-			"NETWORK_TRANSIENT", "NETWORK_TRANSIENT", FailureCategory.INFRASTRUCTURE,
+			"NETWORK_TRANSIENT", null, "NETWORK_TRANSIENT", FailureCategory.INFRASTRUCTURE,
 			"summary", "rootCause", List.of("connection refused"), RecommendedAction.RETRY,
 			true, fingerprint, NOW, false, 1, NOW, NOW);
 	}

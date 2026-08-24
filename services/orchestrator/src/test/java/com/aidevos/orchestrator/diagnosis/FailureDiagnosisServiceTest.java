@@ -7,6 +7,7 @@ import com.aidevos.orchestrator.delivery.DeliveryFailureClass;
 import com.aidevos.orchestrator.delivery.DeliveryPipeline;
 import com.aidevos.orchestrator.delivery.DeliveryStage;
 import com.aidevos.orchestrator.delivery.DeliveryStatus;
+import com.aidevos.orchestrator.execution.ExecutionReport;
 import com.aidevos.orchestrator.execution.query.ExecutionRecordDetail;
 import com.aidevos.orchestrator.taskcenter.TaskRecord;
 import org.junit.jupiter.api.Test;
@@ -412,5 +413,99 @@ class FailureDiagnosisServiceTest {
 			.filter(event -> event.type() == com.aidevos.orchestrator.audit.EventType.FAILURE_DIAGNOSED)
 			.count();
 		assertEquals(2, total, "新 task 计入时再产生一次事件");
+	}
+
+	// ==================== FAILURE-DIAGNOSTICS-V1：错误详情透传 / 新规则 / 脱敏 ====================
+
+	@Test
+	void unknownDiagnosisPassesThroughRealErrorCodeAndMessageAsRootCause() {
+		TaskFailureEvidence evidence = evidence(failedTask("task-1", "TASK_FAILED"),
+			execution("SOME_NEW_ERROR_CODE", "something failed badly: detail xyz",
+				null, 1), null);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertEquals("UNKNOWN", diagnosis.code());
+		assertEquals("SOME_NEW_ERROR_CODE", diagnosis.errorCode());
+		assertTrue(diagnosis.rootCause().contains("SOME_NEW_ERROR_CODE"),
+			"rootCause 必须含真实错误码: " + diagnosis.rootCause());
+		assertTrue(diagnosis.rootCause().contains("something failed badly: detail xyz"),
+			"rootCause 必须透传真实错误信息: " + diagnosis.rootCause());
+	}
+
+	@Test
+	void invalidCodeChangeProposalRuleHitsWithRootCause() {
+		TaskFailureEvidence evidence = evidence(failedTask("task-2", "TASK_FAILED"),
+			execution("INVALID_CODE_CHANGE_PROPOSAL",
+				"proposal is not valid JSON: Unexpected character ('<')", null, 0), null);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertEquals("INVALID_CODE_CHANGE_PROPOSAL", diagnosis.code());
+		assertTrue(diagnosis.rootCause().contains("Unexpected character ('<'"),
+			"rootCause 必须含解析错误详情: " + diagnosis.rootCause());
+		assertEquals(RecommendedAction.RETRY, diagnosis.recommendedAction());
+	}
+
+	@Test
+	void patchApplyFailedRuleHits() {
+		TaskFailureEvidence evidence = evidence(failedTask("task-3", "TASK_FAILED"),
+			execution("PATCH_APPLY_FAILED",
+				"change rejected, oldText not found in src/main/java/Hello.java", null, -1), null);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertEquals("PATCH_APPLY_FAILED", diagnosis.code());
+		assertTrue(diagnosis.rootCause().contains("oldText not found"),
+			"rootCause 必须含具体文件/匹配信息: " + diagnosis.rootCause());
+	}
+
+	@Test
+	void workspacePreparationFailureRuleHits() {
+		TaskFailureEvidence evidence = evidence(failedTask("task-4", "TASK_FAILED"),
+			execution(null, "git worktree add failed: cannot create worktree", null, 1), null);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertEquals("WORKSPACE_PREPARATION_FAILED", diagnosis.code());
+		assertTrue(diagnosis.rootCause().contains("git worktree add failed"),
+			"rootCause 必须含 Git 原始错误: " + diagnosis.rootCause());
+	}
+
+	@Test
+	void exceptionTypeIsAttachedFromExecutionReport() {
+		ExecutionReport report = new ExecutionReport();
+		report.setExceptionType("java.lang.IllegalStateException");
+		TaskFailureEvidence evidence = evidence(failedTask("task-5", "TASK_FAILED"),
+			executionWithReport("SOME_NEW_ERROR_CODE", "boom", report), null);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertEquals("java.lang.IllegalStateException", diagnosis.exceptionType(),
+			"诊断必须携带原始异常类型");
+	}
+
+	@Test
+	void sensitiveSecretsAreRedactedInDiagnosisOutput() {
+		TaskFailureEvidence evidence = evidence(failedTask("task-6", "TASK_FAILED"),
+			execution("SOME_NEW_ERROR_CODE",
+				"connection failed: postgres://admin:secret123@host/db api_key=sk-abcdef123",
+				null, 1), null);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertTrue(!diagnosis.rootCause().contains("secret123"),
+			"连接串密码必须脱敏: " + diagnosis.rootCause());
+		assertTrue(!diagnosis.rootCause().contains("sk-abcdef123"),
+			"API key 必须脱敏: " + diagnosis.rootCause());
+	}
+
+	private ExecutionRecordDetail executionWithReport(String errorCode, String message,
+			ExecutionReport report) {
+		return new ExecutionRecordDetail("exec-1", "task-x", "coder", "codex", "FAILED",
+			message, null, report, List.of(), "execution-1", "job-1", "run-1", "step-1",
+			"attempt-1", "/home/user/repo", "sandbox", null, "ai-dev-os/task/task-x",
+			"before", "after", 1, "thread-1", null, null, null, null, errorCode,
+			message, "AI_STEP", "STANDARD", NOW, NOW);
 	}
 }

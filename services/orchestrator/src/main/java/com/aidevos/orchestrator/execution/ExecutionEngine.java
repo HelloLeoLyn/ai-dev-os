@@ -144,6 +144,9 @@ public class ExecutionEngine {
 			catch (Exception exception) {
 				result = failedResult(executorFailureMessage(executor, exception));
 				applyModelResolutionFailure(result, exception);
+				// FAILURE-DIAGNOSTICS-V1：保留原始异常类型与堆栈摘要（report 列持久化 + 诊断展示）。
+				result.getMetadata().put("exceptionType", exception.getClass().getName());
+				result.getMetadata().put("stackTrace", stackTraceOf(exception));
 				failAttempt(attempt, EXECUTOR_FAILURE);
 				auditService.executionFlow("EXECUTOR_FINISHED", context.getTaskId(),
 					taskMetadataString(taskDefinition, "planRunId"), taskMetadataString(taskDefinition, "stepRunId"),
@@ -155,11 +158,15 @@ public class ExecutionEngine {
 		}
 		catch (AgentResolutionException exception) {
 			result = failedResult(exception.getMessage());
+			result.getMetadata().put("exceptionType", exception.getClass().getName());
+			result.getMetadata().put("stackTrace", stackTraceOf(exception));
 			failAttempt(attempt, AGENT_RESOLUTION_FAILURE);
 		}
 		catch (DeterministicStepRoutingException exception) {
 			result = failedResult(exception.getMessage());
 			result.getMetadata().put("errorCode", "DETERMINISTIC_STEP_ROUTING_VIOLATION");
+			result.getMetadata().put("exceptionType", exception.getClass().getName());
+			result.getMetadata().put("stackTrace", stackTraceOf(exception));
 			failAttempt(attempt, EXECUTOR_FAILURE);
 		}
 
@@ -394,7 +401,26 @@ public class ExecutionEngine {
 		report.setOutput(result.getOutput());
 		report.setBeforeGitStatus(artifactContent(result, "git-status-before"));
 		report.setAfterGitDiff(artifactContent(result, "git-diff"));
+		// FAILURE-DIAGNOSTICS-V1：异常类型/堆栈摘要随 report 列持久化（服务端审计保留）。
+		report.setExceptionType(resultMetadataString(result, "exceptionType"));
+		report.setStackTrace(resultMetadataString(result, "stackTrace"));
 		return report;
+	}
+
+	private String resultMetadataString(ExecutionResult result, String key) {
+		Object value = result.getMetadata().get(key);
+		return value == null ? null : String.valueOf(value);
+	}
+
+	/** 堆栈摘要（前 40 帧 / 4000 字符），完整堆栈保留在日志与审计。 */
+	private static String stackTraceOf(Exception exception) {
+		java.io.StringWriter writer = new java.io.StringWriter();
+		exception.printStackTrace(new java.io.PrintWriter(writer));
+		String trace = writer.toString();
+		if (trace.length() <= 4000) {
+			return trace;
+		}
+		return trace.substring(0, 4000) + "…[truncated]";
 	}
 
 	private ExecutionRecord createRecord(TaskDefinition taskDefinition, String agentName,

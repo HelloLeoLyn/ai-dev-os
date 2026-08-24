@@ -69,6 +69,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -142,7 +143,7 @@ class RecoveryProjectionServiceTest {
 	}
 
 	private FailureDiagnosis diagnosis(String code, String stage, boolean retryable) {
-		return new FailureDiagnosis(TASK_ID, "DELIVERY", stage, null, code, code,
+		return new FailureDiagnosis(TASK_ID, "DELIVERY", stage, null, code, null, code,
 			FailureCategory.DELIVERY, "summary", "root-cause", List.of("stage=" + stage),
 			RecommendedAction.RETRY_DELIVERY, retryable, "fp-" + code, Instant.now(),
 			false, 1, Instant.now(), Instant.now());
@@ -421,6 +422,40 @@ class RecoveryProjectionServiceTest {
 		assertEquals(List.of(Stage.REMOTE_PUSH, Stage.PULL_REQUEST, Stage.CI),
 			projection.recoveryPoint().willRerunStages(),
 			"willRerunStages 表达失败点起的延续链，不重跑已成功阶段");
+	}
+
+	// ==================== FAILURE-DIAGNOSTICS-V1：blocker 携带错误码/恢复动作/时间 ====================
+
+	@Test
+	void blockerCarriesErrorCodeRecoveryActionAndOccurredAt() {
+		when(taskCenterService.getTask(TASK_ID))
+			.thenReturn(Optional.of(failedTask()));
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
+			"EXECUTION", "Code Generation", "step-1", "INVALID_CODE_CHANGE_PROPOSAL", null,
+			"INVALID_CODE_CHANGE_PROPOSAL", FailureCategory.TOOL,
+			"Model output is not a valid CodeChangeProposal",
+			"proposal is not valid JSON: Unexpected character ('<')",
+			List.of("errorCode=INVALID_CODE_CHANGE_PROPOSAL"), RecommendedAction.RETRY, true,
+			"fp", Instant.now(), false, 1, null, null));
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		CurrentBlocker blocker = projection.blocker();
+		assertNotNull(blocker);
+		assertEquals("INVALID_CODE_CHANGE_PROPOSAL", blocker.errorCode(),
+			"blocker 必须携带原始错误码");
+		assertNotNull(blocker.recoveryAction(), "blocker 必须携带确定性恢复动作");
+		assertTrue(blocker.recoveryAction().contains("CodeChangeProposal"),
+			"INVALID_CODE_CHANGE_PROPOSAL 应给出 Proposal 修订建议: " + blocker.recoveryAction());
+		assertNotNull(blocker.occurredAt(), "blocker 必须携带失败发生时间");
+		assertTrue(blocker.detail().contains("Unexpected character ('<'"),
+			"blocker.detail 必须透传真实 rootCause");
+	}
+
+	private TaskRecord failedTask() {
+		TaskRecord task = new TaskRecord(TASK_ID, "name", "description");
+		task.markFailed("TASK_FAILED");
+		return task;
 	}
 
 	// ==================== V1-A 回归 4：未实现 action ====================
@@ -839,7 +874,7 @@ class RecoveryProjectionServiceTest {
 			executionDetail("FAILED", "NETWORK_ERROR", "connection reset"),
 			workspace(ExecutionWorkspaceStatus.READY), null);
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
-			"EXECUTION", "Execution", null, "NETWORK_ERROR", "NETWORK_ERROR",
+			"EXECUTION", "Execution", null, "NETWORK_ERROR", null, "NETWORK_ERROR",
 			FailureCategory.UNKNOWN, "network error", "connection reset during fetch",
 			List.of(), RecommendedAction.RETRY, true, "fp", Instant.now(), false, 1,
 			Instant.now(), Instant.now()));

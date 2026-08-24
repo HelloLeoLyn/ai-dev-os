@@ -82,7 +82,7 @@ class RecoveryCoordinatorTest {
 
 	private FailureDiagnosis diagnosis(String errorCode, FailureCategory category,
 			String source, String fingerprint, List<String> evidence) {
-		return new FailureDiagnosis(TASK_ID, source, "stage", null, errorCode, errorCode,
+		return new FailureDiagnosis(TASK_ID, source, "stage", null, errorCode, null, errorCode,
 			category, "summary", "rootCause", evidence, RecommendedAction.RETRY, true,
 			fingerprint, NOW, false, 1, NOW, NOW);
 	}

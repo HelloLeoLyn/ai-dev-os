@@ -66,6 +66,31 @@ const diagnosisDetailsVisible = ref(false)
 const validationBusy = ref(false)
 const interventionBusy = ref(false)
 const executionState = ref<ExecutionState | null>(null)
+
+// FAILURE-DIAGNOSTICS-V1：一键复制完整诊断信息（错误码/根因/证据/阶段）。
+async function copyDiagnosis() {
+  if (!diagnosis.value) return
+  const text = JSON.stringify({
+    code: diagnosis.value.code,
+    errorCode: diagnosis.value.errorCode,
+    exceptionType: diagnosis.value.exceptionType,
+    stage: diagnosis.value.stage,
+    source: diagnosis.value.source,
+    summary: diagnosis.value.summary,
+    rootCause: diagnosis.value.rootCause,
+    evidence: diagnosis.value.evidence,
+    recommendedAction: diagnosis.value.recommendedAction,
+    fingerprint: diagnosis.value.fingerprint,
+    taskId: diagnosis.value.taskId,
+    diagnosedAt: diagnosis.value.diagnosedAt
+  }, null, 2)
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('诊断信息已复制')
+  } catch {
+    ElMessage.error('复制失败，请手动选择复制')
+  }
+}
 const monitoredTask = taskNotifications.taskState(taskId)
 const pendingRecord = computed(() => executions.records.value.slice().reverse().find(record => record.status === 'WAITING_APPROVAL' && record.approvalId && record.jobId && jobs.value[record.jobId]?.status === 'WAITING_APPROVAL' && codingApprovals.value[record.approvalId]?.status === 'PENDING') ?? null)
 const pendingApproval = computed(() => pendingRecord.value?.approvalId ? codingApprovals.value[pendingRecord.value.approvalId] ?? null : null)
@@ -478,10 +503,14 @@ function reload(): void { void Promise.all([context.load(taskId), loadExecutionS
         <dl class="review-grid">
           <div><dt>Stage</dt><dd>{{ diagnosis.stage }}</dd></div>
           <div><dt>Error</dt><dd><code>{{ diagnosis.errorCode }}</code></dd></div>
+          <div v-if="diagnosis.exceptionType"><dt>Exception Type</dt><dd><code>{{ diagnosis.exceptionType }}</code></dd></div>
+          <div v-if="diagnosis.recommendedAction"><dt>建议操作</dt><dd>{{ diagnosis.recommendedAction }}</dd></div>
+          <div v-if="diagnosis.diagnosedAt"><dt>发生时间</dt><dd>{{ new Date(diagnosis.diagnosedAt).toLocaleString() }}</dd></div>
         </dl>
         <p class="diagnosis-root"><strong>Root Cause:</strong> {{ diagnosis.rootCause }}</p>
         <ul v-if="diagnosis.evidence.length" class="changed-files"><li v-for="item in diagnosis.evidence" :key="item">{{ item }}</li></ul>
         <div class="review-actions" style="margin-top:.5rem">
+          <el-button @click="copyDiagnosis">复制错误信息</el-button>
           <el-button @click="diagnosisDetailsVisible = true">Details</el-button>
         </div>
       </section>

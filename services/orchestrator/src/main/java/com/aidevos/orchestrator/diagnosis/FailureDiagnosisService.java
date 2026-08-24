@@ -9,8 +9,10 @@ import java.util.List;
 import com.aidevos.orchestrator.delivery.DeliveryPipeline;
 import com.aidevos.orchestrator.delivery.DeliveryStage;
 import com.aidevos.orchestrator.delivery.DeliveryStatus;
+import com.aidevos.orchestrator.execution.ExecutionReport;
 import com.aidevos.orchestrator.execution.query.ExecutionRecordDetail;
 import com.aidevos.orchestrator.taskcenter.TaskStatus;
+import com.aidevos.orchestrator.validation.security.SecurityRedactor;
 import org.springframework.stereotype.Service;
 
 /**
@@ -18,11 +20,17 @@ import org.springframework.stereotype.Service;
  *
  * 确定性规则优先，不调用 LLM；无法确定时给 UNKNOWN（仍带 stage + 原始 errorCode + 关键 evidence）。
  * 正常人工 Gate（WAITING_APPROVAL 等）不产生 diagnosis。
+ * FAILURE-DIAGNOSTICS-V1：诊断出口统一脱敏（密钥/Token/连接串）；unknown 时 rootCause 透传真实错误。
  */
 @Service
 public class FailureDiagnosisService {
 
 	private static final int MAX_EVIDENCE = 12;
+	private static final int MAX_ROOT_CAUSE_CHARS = 2000;
+	private static final SecurityRedactor REDACTOR = new SecurityRedactor();
+	/** FAILURE-DIAGNOSTICS-V1：URL 连接串凭据（postgres://user:pass@host 等）脱敏。 */
+	private static final java.util.regex.Pattern URL_CREDENTIAL = java.util.regex.Pattern
+		.compile("([a-zA-Z][a-zA-Z0-9+.-]*://)([^:/@\\s]+):([^@\\s/]+)@");
 
 	private final FailureEvidenceCollector collector;
 	private volatile KnownFailureService knownFailures;
@@ -55,8 +63,24 @@ public class FailureDiagnosisService {
 		if (base == null) {
 			return null;
 		}
+		// FAILURE-DIAGNOSTICS-V1：回填原始异常类型（来自失败 ExecutionRecord 的 report）。
+		base = withExceptionType(base, evidence);
 		FailureDiagnosis merged = mergeTimelineEvidence(base, evidence.timelineEvidence());
 		return recordKnownFailure(merged);
+	}
+
+	/** 从失败执行的 ExecutionReport 取 exceptionType 回填到诊断。 */
+	private FailureDiagnosis withExceptionType(FailureDiagnosis diagnosis,
+			TaskFailureEvidence evidence) {
+		if (evidence == null || evidence.failedExecution() == null) {
+			return diagnosis;
+		}
+		ExecutionReport report = evidence.failedExecution().report();
+		if (report == null || report.getExceptionType() == null
+				|| report.getExceptionType().isBlank()) {
+			return diagnosis;
+		}
+		return diagnosis.withExceptionType(report.getExceptionType());
 	}
 
 	/** 阶段 F：合并 Timeline 关键失败事件（去重、有限数量），不塞整份 timeline。 */
@@ -75,9 +99,9 @@ public class FailureDiagnosisService {
 			}
 		}
 		return new FailureDiagnosis(diagnosis.taskId(), diagnosis.source(), diagnosis.stage(),
-			diagnosis.failedStepId(), diagnosis.errorCode(), diagnosis.code(),
-			diagnosis.category(), diagnosis.summary(), diagnosis.rootCause(), merged,
-			diagnosis.recommendedAction(), diagnosis.retryable(), diagnosis.fingerprint(),
+			diagnosis.failedStepId(), diagnosis.errorCode(), diagnosis.exceptionType(),
+			diagnosis.code(), diagnosis.category(), diagnosis.summary(), diagnosis.rootCause(),
+			merged, diagnosis.recommendedAction(), diagnosis.retryable(), diagnosis.fingerprint(),
 			diagnosis.diagnosedAt(), diagnosis.knownFailure(), diagnosis.occurrenceCount(),
 			diagnosis.firstSeenAt(), diagnosis.lastSeenAt());
 	}
@@ -269,6 +293,44 @@ public class FailureDiagnosisService {
 				fingerprint("CONFIGURATION", "SPRING_BEAN_CONFLICT",
 					"expected single bean but found", "spring-context"));
 		}
+		// FAILURE-DIAGNOSTICS-V1 规则：模型输出的 CodeChangeProposal 无法解析（含文本伪工具调用）。
+		if (containsAny(errorCode, "INVALID_CODE_CHANGE_PROPOSAL")) {
+			evidenceItems.add("exceptionType=" + firstNonBlank(
+				execution.report() == null ? null : execution.report().getExceptionType(), "-"));
+			return build(taskId, "EXECUTION", "Code Generation", stepId, errorCode,
+				"INVALID_CODE_CHANGE_PROPOSAL", FailureCategory.TOOL,
+				"Model output is not a valid CodeChangeProposal",
+				firstNonBlank(errorMessage,
+					"模型输出的 Proposal 无法解析（JSON 语法错误 / 结构不合规 / 被文本伪工具调用包裹），详见 Root Cause 与原始输出。"),
+				evidenceItems, RecommendedAction.RETRY, true,
+				fingerprint("EXECUTION", "INVALID_CODE_CHANGE_PROPOSAL",
+					"invalid code change proposal", "code-generation"));
+		}
+		// FAILURE-DIAGNOSTICS-V1 规则：确定性 patch.apply 应用失败（oldText 缺失/不唯一等）。
+		if (containsAny(errorCode, "PATCH_APPLY_FAILED")) {
+			return build(taskId, "EXECUTION", "Patch Apply", stepId, errorCode,
+				"PATCH_APPLY_FAILED", FailureCategory.TOOL,
+				"Deterministic patch.apply failed",
+				firstNonBlank(errorMessage,
+					"Proposal 无法应用：oldText 不存在/不唯一、路径越界或文件编码问题，详见 Root Cause 与 Git diff。"),
+				evidenceItems, RecommendedAction.RETRY, true,
+				fingerprint("EXECUTION", "PATCH_APPLY_FAILED", "patch apply failed",
+					"patch-apply"));
+		}
+		// FAILURE-DIAGNOSTICS-V1 规则：Workspace 准备失败（worktree 创建/校验/不可信/缺失）。
+		if (containsAny(combined, "execution workspace", "git worktree", "worktree",
+				"workspace required for read_write", "workspace validation failed",
+				"workspace is not recoverable", "workspace path collision")) {
+			return build(taskId, "EXECUTION", "Workspace Preparation", stepId,
+				firstNonBlank(errorCode, "WORKSPACE_PREPARATION_FAILED"),
+				"WORKSPACE_PREPARATION_FAILED", FailureCategory.TOOL,
+				"Isolated workspace preparation failed",
+				firstNonBlank(errorMessage,
+					"ExecutionWorkspace 创建或校验失败（git worktree / trusted / 路径冲突），详见 Root Cause 与原始错误。"),
+				evidenceItems, RecommendedAction.RETRY, true,
+				fingerprint("EXECUTION", "WORKSPACE_PREPARATION_FAILED",
+					"workspace preparation failed", "workspace"));
+		}
 		// 无法确定 → UNKNOWN（仍给 stage + errorCode + 关键 evidence）
 		return unknown(evidence);
 	}
@@ -286,9 +348,11 @@ public class FailureDiagnosisService {
 		if (evidence.task() != null && evidence.task().getErrorMessage() != null) {
 			addUnique(evidenceItems, seen, "taskError=", evidence.task().getErrorMessage());
 		}
+		String errorMessage = null;
 		if (execution != null) {
 			if (execution.errorMessage() != null) {
 				addUnique(evidenceItems, seen, "errorMessage=", execution.errorMessage());
+				errorMessage = execution.errorMessage();
 			}
 			if (execution.message() != null) {
 				addUnique(evidenceItems, seen, "message=", execution.message());
@@ -296,13 +360,28 @@ public class FailureDiagnosisService {
 			if (execution.exitCode() != null) {
 				evidenceItems.add("exitCode=" + execution.exitCode());
 			}
+			ExecutionReport report = execution.report();
+			if (report != null && report.getExceptionType() != null) {
+				evidenceItems.add("exceptionType=" + report.getExceptionType());
+			}
+		}
+		// FAILURE-DIAGNOSTICS-V1：rootCause 透传真实错误（errorCode + errorMessage），不再只给模板话术。
+		String rootCause;
+		if (errorMessage != null && !errorMessage.isBlank()) {
+			rootCause = rawCode + ": " + errorMessage;
+		}
+		else {
+			rootCause = rawCode + ": 未捕获到错误详情（详见 evidence / execution record）";
+		}
+		if (rootCause.length() > MAX_ROOT_CAUSE_CHARS) {
+			rootCause = rootCause.substring(0, MAX_ROOT_CAUSE_CHARS) + "…";
 		}
 		return build(taskId, execution == null ? "SYSTEM" : "EXECUTION",
 			execution == null ? "Execution" : stageOf(execution), execution == null ? null
 				: execution.stepRunId(),
 			rawCode, "UNKNOWN", FailureCategory.UNKNOWN,
 			"Failure detected but not yet classified",
-			"未能匹配已知确定性规则；请结合证据与 timeline 人工判断。",
+			rootCause,
 			evidenceItems, RecommendedAction.HUMAN_INTERVENTION, false,
 			fingerprint("UNKNOWN", rawCode, "unclassified", "unknown"));
 	}
@@ -441,9 +520,26 @@ public class FailureDiagnosisService {
 			String errorCode, String code, FailureCategory category, String summary,
 			String rootCause, List<String> evidence, RecommendedAction recommendedAction,
 			boolean retryable, String fingerprint) {
-		return new FailureDiagnosis(taskId, source, stage, failedStepId, errorCode, code,
-			category, summary, rootCause, List.copyOf(evidence), recommendedAction,
+		// FAILURE-DIAGNOSTICS-V1：诊断出口统一脱敏（密钥/Token/连接串），敏感信息不泄露。
+		return new FailureDiagnosis(taskId, source, stage, failedStepId, errorCode, null, code,
+			category, redactText(summary), redactText(rootCause),
+			redactList(evidence), recommendedAction,
 			retryable, fingerprint, Instant.now(), false, 1, null, null);
+	}
+
+	private static String redactText(String value) {
+		if (value == null) {
+			return null;
+		}
+		String redacted = REDACTOR.redact(value);
+		return URL_CREDENTIAL.matcher(redacted).replaceAll("$1$2:[REDACTED]@");
+	}
+
+	private static List<String> redactList(List<String> evidence) {
+		if (evidence == null || evidence.isEmpty()) {
+			return List.of();
+		}
+		return evidence.stream().map(FailureDiagnosisService::redactText).toList();
 	}
 
 	private static void addUnique(List<String> items, java.util.Set<String> seen,

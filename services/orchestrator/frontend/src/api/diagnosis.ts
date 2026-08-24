@@ -7,6 +7,7 @@ export interface FailureDiagnosis {
   stage: string
   failedStepId: string | null
   errorCode: string
+  exceptionType: string | null
   code: string
   category: string
   summary: string

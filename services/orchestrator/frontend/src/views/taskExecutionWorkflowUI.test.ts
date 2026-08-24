@@ -185,6 +185,7 @@ describe('6. suspected stall has no retry', () => {
       blocker: {
         code: 'PUSH_STALLED', category: 'DELIVERY', summary: 'Push stalled',
         detail: '', sourceStage: 'REMOTE_PUSH', failureClass: 'TRANSIENT', retryable: true,
+        errorCode: null, recoveryAction: null, occurredAt: null,
       },
     })
     expect(PROGRESS_STATE_META.SUSPECTED_STALL.label).toBe('Possibly stalled')

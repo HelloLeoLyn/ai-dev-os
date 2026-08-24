@@ -13,10 +13,11 @@ defineProps<{
     <div class="blocker-head">
       <h3 class="blocker-summary">{{ blocker.summary }}</h3>
       <el-tag size="small" type="danger">{{ blocker.code }}</el-tag>
+      <el-tag v-if="blocker.errorCode && blocker.errorCode !== blocker.code" size="small">{{ blocker.errorCode }}</el-tag>
     </div>
     <dl class="blocker-grid">
       <div>
-        <dt>Source stage</dt>
+        <dt>失败阶段</dt>
         <dd>{{ STAGE_LABELS[blocker.sourceStage] ?? blocker.sourceStage }}</dd>
       </div>
       <div>
@@ -24,14 +25,19 @@ defineProps<{
         <dd>{{ blocker.category }}</dd>
       </div>
       <div>
+        <dt>发生时间</dt>
+        <dd>{{ blocker.occurredAt ? new Date(blocker.occurredAt).toLocaleString() : '—' }}</dd>
+      </div>
+      <div>
         <dt>Recovery</dt>
         <dd>{{ blocker.retryable ? 'Recovery available' : 'Manual intervention required' }}</dd>
       </div>
     </dl>
     <details class="blocker-detail">
-      <summary>Details</summary>
+      <summary>具体原因</summary>
       <pre>{{ blocker.detail }}</pre>
     </details>
+    <p v-if="blocker.recoveryAction" class="blocker-action"><strong>建议操作：</strong>{{ blocker.recoveryAction }}</p>
   </section>
 </template>
 
@@ -77,5 +83,13 @@ defineProps<{
   border-radius: var(--radius-small);
   background: #080d19;
   white-space: pre-wrap;
+}
+.blocker-action {
+  margin: 0.6rem 0 0;
+  padding: 0.5rem 0.6rem;
+  border-left: 3px solid var(--color-warning, #e6a23c);
+  background: rgb(230 162 60 / 8%);
+  border-radius: var(--radius-small);
+  font-size: 0.9rem;
 }
 </style>

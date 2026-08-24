@@ -13,6 +13,9 @@ import com.aidevos.orchestrator.diagnosis.FailureCategory;
  * @param sourceStage 出问题的统一 Stage
  * @param failureClass 失败归属（复用 delivery.DeliveryFailureClass；正常等待为 null）
  * @param retryable   是否可安全重试
+ * @param errorCode   FAILURE-DIAGNOSTICS-V1：原始错误码（如 INVALID_CODE_CHANGE_PROPOSAL，可空）
+ * @param recoveryAction FAILURE-DIAGNOSTICS-V1：确定性处理建议文案（可空）
+ * @param occurredAt  FAILURE-DIAGNOSTICS-V1：失败发生时间（诊断时间，可空）
  */
 public record CurrentBlocker(
 		String code,
@@ -21,7 +24,15 @@ public record CurrentBlocker(
 		String detail,
 		Stage sourceStage,
 		DeliveryFailureClass failureClass,
-		boolean retryable) {
+		boolean retryable,
+		String errorCode,
+		String recoveryAction,
+		java.time.Instant occurredAt) {
+
+	public CurrentBlocker(String code, FailureCategory category, String summary, String detail,
+			Stage sourceStage, DeliveryFailureClass failureClass, boolean retryable) {
+		this(code, category, summary, detail, sourceStage, failureClass, retryable, null, null, null);
+	}
 
 	public static CurrentBlocker none() {
 		return null;

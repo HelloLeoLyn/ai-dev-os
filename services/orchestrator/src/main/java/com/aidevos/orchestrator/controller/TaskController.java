@@ -3,6 +3,8 @@ package com.aidevos.orchestrator.controller;
 import java.util.List;
 
 import com.aidevos.orchestrator.common.exception.ResourceNotFoundException;
+import com.aidevos.orchestrator.diagnosis.FailureDiagnosis;
+import com.aidevos.orchestrator.diagnosis.FailureDiagnosisService;
 import com.aidevos.orchestrator.taskcenter.CreateTaskRequest;
 import com.aidevos.orchestrator.taskcenter.TaskCenterService;
 import com.aidevos.orchestrator.taskcenter.TaskRecord;
@@ -22,10 +24,18 @@ public class TaskController {
 
 	private final TaskCenterService taskCenterService;
 	private final ProjectTaskService projectTaskService;
+	private final FailureDiagnosisService diagnosisService;
 
 	public TaskController(TaskCenterService taskCenterService, ProjectTaskService projectTaskService) {
+		this(taskCenterService, projectTaskService, null);
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired
+	public TaskController(TaskCenterService taskCenterService, ProjectTaskService projectTaskService,
+			FailureDiagnosisService diagnosisService) {
 		this.taskCenterService = taskCenterService;
 		this.projectTaskService = projectTaskService;
+		this.diagnosisService = diagnosisService;
 	}
 
 	@PostMapping
@@ -43,6 +53,19 @@ public class TaskController {
 	public ResponseEntity<TaskRecord> get(@PathVariable String id) {
 		return ResponseEntity.ok(taskCenterService.getTask(id)
 			.orElseThrow(() -> new ResourceNotFoundException("Task", id)));
+	}
+
+	/**
+	 * FAILURE-DIAGNOSTICS-V1：Task 详情聚合端点——Task + 完整失败诊断一次返回。
+	 * 无失败（或正常人工 Gate）时 diagnosis 为 null；不再只返回 status=FAILED。
+	 */
+	@GetMapping("/{id}/details")
+	public ResponseEntity<TaskDetailResponse> details(@PathVariable String id) {
+		TaskRecord task = taskCenterService.getTask(id)
+			.orElseThrow(() -> new ResourceNotFoundException("Task", id));
+		FailureDiagnosis diagnosis = diagnosisService == null ? null
+			: diagnosisService.diagnose(id);
+		return ResponseEntity.ok(new TaskDetailResponse(task, diagnosis));
 	}
 
 	@PostMapping("/{id}/approve")

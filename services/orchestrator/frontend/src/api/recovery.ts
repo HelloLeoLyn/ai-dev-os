@@ -77,6 +77,10 @@ export interface CurrentBlocker {
   sourceStage: Stage
   failureClass: string | null
   retryable: boolean
+  // FAILURE-DIAGNOSTICS-V1：原始错误码 / 确定性处理建议 / 失败发生时间
+  errorCode: string | null
+  recoveryAction: string | null
+  occurredAt: string | null
 }
 
 export interface ProgressEvidence {

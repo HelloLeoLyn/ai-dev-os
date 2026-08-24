@@ -20,6 +20,8 @@ public record FailureDiagnosis(
 	String failedStepId,
 	/** 原始错误码（BUILD_FAILED / MODEL_NOT_FOUND / …） */
 	String errorCode,
+	/** FAILURE-DIAGNOSTICS-V1：原始异常类型（IllegalStateException 等，可空） */
+	String exceptionType,
 	/** 归一化诊断码（WRONG_WORKING_DIRECTORY / AGENT_DEFAULT_MODEL_MISSING / …） */
 	String code,
 	FailureCategory category,
@@ -39,9 +41,16 @@ public record FailureDiagnosis(
 ) {
 	/** 用 KnownFailure 记录填充 known 信息（不改变 code/category/rootCause/evidence）。 */
 	public FailureDiagnosis withKnownFailure(KnownFailure failure, boolean known) {
-		return new FailureDiagnosis(taskId, source, stage, failedStepId, errorCode, code,
-			category, summary, rootCause, evidence, recommendedAction, retryable, fingerprint,
+		return new FailureDiagnosis(taskId, source, stage, failedStepId, errorCode, exceptionType,
+			code, category, summary, rootCause, evidence, recommendedAction, retryable, fingerprint,
 			diagnosedAt, known, failure.occurrenceCount(), failure.firstSeenAt(),
 			failure.lastSeenAt());
+	}
+
+	/** FAILURE-DIAGNOSTICS-V1：回填原始异常类型（不改变其他字段）。 */
+	public FailureDiagnosis withExceptionType(String type) {
+		return new FailureDiagnosis(taskId, source, stage, failedStepId, errorCode, type,
+			code, category, summary, rootCause, evidence, recommendedAction, retryable, fingerprint,
+			diagnosedAt, knownFailure, occurrenceCount, firstSeenAt, lastSeenAt);
 	}
 }

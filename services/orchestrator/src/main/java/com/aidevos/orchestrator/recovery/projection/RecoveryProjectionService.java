@@ -21,6 +21,7 @@ import com.aidevos.orchestrator.delivery.DeliveryStatus;
 import com.aidevos.orchestrator.diagnosis.FailureCategory;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosis;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosisService;
+import com.aidevos.orchestrator.diagnosis.RecommendedAction;
 import com.aidevos.orchestrator.execution.ExecutionAttempt;
 import com.aidevos.orchestrator.execution.ExecutionAttemptRepository;
 import com.aidevos.orchestrator.execution.ExecutionAttemptStatus;
@@ -460,9 +461,56 @@ public class RecoveryProjectionService {
 
 	private CurrentBlocker blockerFrom(FailureDiagnosis diagnosis, Stage stage,
 			DeliveryFailureClass failureClass) {
+		// FAILURE-DIAGNOSTICS-V1：透传原始错误码 + 确定性恢复动作 + 失败时间。
 		return new CurrentBlocker(diagnosis.code(), diagnosis.category(),
 			diagnosis.summary(), diagnosis.rootCause(), stage, failureClass,
-			diagnosis.retryable());
+			diagnosis.retryable(), diagnosis.errorCode(),
+			recoveryActionText(diagnosis), diagnosis.diagnosedAt());
+	}
+
+	/**
+	 * FAILURE-DIAGNOSTICS-V1：按错误类型给出确定性处理建议；无安全恢复动作时才落“人工介入”。
+	 */
+	private String recoveryActionText(FailureDiagnosis diagnosis) {
+		if (diagnosis == null) {
+			return "人工介入：检查任务详情与执行记录。";
+		}
+		String errorCode = diagnosis.errorCode() == null ? "" : diagnosis.errorCode();
+		String code = diagnosis.code() == null ? "" : diagnosis.code();
+		String combined = (errorCode + " " + code).toLowerCase();
+		if (combined.contains("workspace")
+				|| combined.contains("worktree")
+				|| combined.contains("execution workspace required")) {
+			if (combined.contains("trust")) {
+				return "检查 trusted 配置：确认 source workspace 在 config.toml 中已 trusted，然后重新准备 Workspace。";
+			}
+			return "重新准备隔离 Workspace：确认 source workspace 是 git 仓库且 HEAD 存在，检查 Git worktree 原始错误后重试。";
+		}
+		if (combined.contains("postgres") || combined.contains("database")) {
+			return "检查 PostgreSQL：确认 ai-dev-os-postgres 容器运行且 ai_dev_os 库可连接（docker compose ps / health）。";
+		}
+		if (combined.contains("invalid_code_change_proposal")
+				|| combined.contains("invalid code change proposal")) {
+			return "模型输出的 CodeChangeProposal 无法解析：查看 Root Cause 中的解析错误与原始输出，让模型按 schema 重新输出（oldText 必须逐字复制自输入）。";
+		}
+		if (combined.contains("patch_apply_failed") || combined.contains("patch apply")) {
+			return "确定性 patch.apply 失败：查看 Root Cause 中的具体文件与 oldText 匹配情况（不存在/不唯一/编码），修订 Proposal 后重试。";
+		}
+		if (combined.contains("timeout") || combined.contains("network")) {
+			return "网络/超时类失败：检查网络连通性后重试（如 git push、provider 请求）。";
+		}
+		if (combined.contains("model") || combined.contains("provider")) {
+			return "模型/Provider 问题：检查模型配置、凭据与配额后重试或换模型。";
+		}
+		return switch (diagnosis.recommendedAction() == null ? RecommendedAction.HUMAN_INTERVENTION
+			: diagnosis.recommendedAction()) {
+			case RETRY -> "可直接重试（瞬时/可恢复失败）。";
+			case REPLAN -> "重新规划（REPLAN）：修订目标后重新生成 Plan。";
+			case FIX_CONFIGURATION -> "修复配置后重试（详见 Root Cause）。";
+			case RETRY_DELIVERY -> "重试 Delivery（推送/交付阶段可恢复失败）。";
+			case NONE -> "无需处理。";
+			case HUMAN_INTERVENTION -> "人工介入：检查 Root Cause 与执行记录，确认具体处理方式。";
+		};
 	}
 
 	// ==================== Stage projection（pipeline RUNNING / WAITING_APPROVAL） ====================

@@ -102,7 +102,7 @@ class RecoveryAutoTriggerTest {
 
 	private FailureDiagnosis diagnosis(String errorCode, FailureCategory category,
 			String source, String fingerprint) {
-		return new FailureDiagnosis(TASK_ID, source, "stage", null, errorCode, errorCode,
+		return new FailureDiagnosis(TASK_ID, source, "stage", null, errorCode, null, errorCode,
 			category, "summary", "rootCause", List.of("hint"), RecommendedAction.RETRY,
 			true, fingerprint, NOW, false, 1, NOW, NOW);
 	}
