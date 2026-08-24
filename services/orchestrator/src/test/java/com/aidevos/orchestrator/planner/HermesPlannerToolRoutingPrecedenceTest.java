@@ -119,7 +119,7 @@ class HermesPlannerToolRoutingPrecedenceTest {
 			"普通代码分析 goal 必须保持 project-analysis 行为");
 	}
 
-	/** 7. READ_WRITE → 不受本次修改影响。 */
+	/** 7. READ_WRITE → STRUCTURED-CODE-CHANGE-EXECUTOR-V1：AI_STEP 只产 Proposal（只读），patch.apply 承担写入。 */
 	@Test
 	void readWriteRoutingIsUnaffected() {
 		PlanningRequest request = new PlanningRequest("task-x",
@@ -132,8 +132,16 @@ class HermesPlannerToolRoutingPrecedenceTest {
 		PlanStep ai = draft.steps().stream()
 			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
 			.findFirst().orElseThrow(() -> new AssertionError("READ_WRITE 需要 AI step"));
-		assertTrue(ai.requiresWorkspaceChange(), "READ_WRITE AI step 要求 workspace change");
-		assertEquals("workspace-write", ai.parameters().get("sandbox"));
+		assertFalse(ai.requiresWorkspaceChange(),
+			"READ_WRITE AI_STEP 不再要求 workspace change（只产 Proposal）");
+		assertEquals("read-only", ai.parameters().get("sandbox"));
+		assertEquals("code-change-proposal", ai.parameters().get("outputSchema"));
+		PlanStep patch = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP
+				&& "patch".equals(s.toolName()))
+			.findFirst().orElseThrow(() -> new AssertionError("READ_WRITE 需要 patch.apply TOOL_STEP"));
+		assertTrue(patch.requiresWorkspaceChange(),
+			"requiresWorkspaceChange 必须移到 patch.apply TOOL_STEP");
 	}
 
 	// ==================== CODE-CHANGE-INTENT-COVERAGE-FIX-V1：混合链 + Plan 完整性 ====================
@@ -143,7 +151,7 @@ class HermesPlannerToolRoutingPrecedenceTest {
 			Map.of(), snapshot(), Map.of("executionMode", "READ_WRITE"));
 	}
 
-	/** 混合链：READ_WRITE + 维护型 goal → search/read TOOL_STEP + AI_STEP（修改）同时存在。 */
+	/** 混合链：READ_WRITE + 维护型 goal → search/read TOOL_STEP + AI_STEP(Proposal) + patch.apply。 */
 	@Test
 	void readWriteMaintenanceGoalProducesMixedChain() {
 		PlanDraft draft = planner.plan(readWriteRequest(
@@ -156,7 +164,11 @@ class HermesPlannerToolRoutingPrecedenceTest {
 		PlanStep ai = draft.steps().stream()
 			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
 			.findFirst().orElseThrow(() -> new AssertionError("维护型 goal 必须生成 AI_STEP"));
-		assertTrue(ai.requiresWorkspaceChange(), "AI_STEP 必须要求 workspace change");
+		assertFalse(ai.requiresWorkspaceChange(), "AI_STEP 不再要求 workspace change");
+		assertTrue(draft.steps().stream().anyMatch(s ->
+				s.executionType() == StepExecutionType.TOOL_STEP
+					&& "patch".equals(s.toolName()) && s.requiresWorkspaceChange()),
+			"patch.apply TOOL_STEP 必须存在且承担 requiresWorkspaceChange");
 	}
 
 	/** 场景 7：READ_WRITE + code-change intent → Plan 必须含 AI_STEP（完整性保护生效）。 */
@@ -207,10 +219,11 @@ class HermesPlannerToolRoutingPrecedenceTest {
 				"TOOL_STEP:search:search",
 				"TOOL_STEP:fs:read",
 				"AI_STEP:null:",
+				"TOOL_STEP:patch:apply",
 				"TOOL_STEP:maven:compile",
 				"TOOL_STEP:validation:diff_check",
 				"SYSTEM_STEP:null:"),
-			order, "mixed plan 必须按 Search→Read→Modify→Compile→DiffCheck→bookkeeping 排序");
+			order, "mixed plan 必须按 Search→Read→Proposal→Patch→Compile→DiffCheck→bookkeeping 排序");
 	}
 
 	/** 场景 2：Search/Read 的 expectedArtifacts 非空（producer contract）。 */
@@ -230,7 +243,7 @@ class HermesPlannerToolRoutingPrecedenceTest {
 		assertEquals("source-context", read.expectedArtifacts().getFirst().type());
 	}
 
-	/** 场景 3：AI Modify.inputArtifacts 包含 PRE_AI 工具的 artifacts（consumer contract）。 */
+	/** 场景 3：AI Modify.inputArtifacts 包含 PRE_AI 工具的 artifacts（consumer contract；不含 AI 之后的 patch）。 */
 	@Test
 	void aiChangeDeclaresPreAiInputArtifacts() {
 		PlanDraft draft = planner.plan(readWriteRequest(
@@ -241,12 +254,50 @@ class HermesPlannerToolRoutingPrecedenceTest {
 			.findFirst().orElseThrow();
 		List<String> fromSteps = ai.inputArtifacts().stream()
 			.map(ArtifactReference::fromStepId).toList();
-		List<String> preAiIds = draft.steps().stream()
-			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP)
-			.filter(s -> !s.expectedArtifacts().isEmpty())
-			.map(PlanStep::id).toList();
+		List<String> preAiIds = preAiStepIds(draft);
 		assertTrue(fromSteps.containsAll(preAiIds),
 			"AI_CHANGE inputArtifacts 必须引用全部 PRE_AI 工具步骤: " + fromSteps + " vs " + preAiIds);
+	}
+
+	/** 场景 3b（STRUCTURED-CODE-CHANGE-EXECUTOR-V1）：patch.apply 消费 AI 的 code-change-proposal。 */
+	@Test
+	void patchStepConsumesAiProposalArtifact() {
+		PlanDraft draft = planner.plan(readWriteRequest(
+			"修改错误提示，搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，然后编译"));
+
+		PlanStep ai = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
+			.findFirst().orElseThrow();
+		PlanStep patch = draft.steps().stream()
+			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP
+				&& "patch".equals(s.toolName()))
+			.findFirst().orElseThrow();
+		assertEquals(1, patch.inputArtifacts().size());
+		ArtifactReference reference = patch.inputArtifacts().getFirst();
+		assertEquals(ai.id(), reference.fromStepId());
+		assertEquals("code-change-proposal", reference.artifactType());
+		assertEquals("code-change-proposal.json", reference.artifactName());
+		assertEquals("proposal", reference.inputKey());
+		assertTrue(reference.required());
+		assertEquals("code-change-proposal", ai.expectedArtifacts().getFirst().type());
+		assertTrue(draft.dependencies().contains(new Dependency(ai.id(), patch.id(), true)),
+			"AI→patch 必须存在 required dependency");
+	}
+
+	private static List<String> preAiStepIds(PlanDraft draft) {
+		List<String> ids = new java.util.ArrayList<>();
+		boolean seenAi = false;
+		for (PlanStep step : draft.steps()) {
+			if (step.executionType() == StepExecutionType.AI_STEP) {
+				seenAi = true;
+				continue;
+			}
+			if (!seenAi && step.executionType() == StepExecutionType.TOOL_STEP
+					&& !step.expectedArtifacts().isEmpty()) {
+				ids.add(step.id());
+			}
+		}
+		return ids;
 	}
 
 	/** 场景 4：AI 修改 step 的 dependencies 指向 PRE_AI steps（required=true）。 */
@@ -258,10 +309,7 @@ class HermesPlannerToolRoutingPrecedenceTest {
 		PlanStep ai = draft.steps().stream()
 			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
 			.findFirst().orElseThrow();
-		List<String> preAiIds = draft.steps().stream()
-			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP)
-			.filter(s -> !s.expectedArtifacts().isEmpty())
-			.map(PlanStep::id).toList();
+		List<String> preAiIds = preAiStepIds(draft);
 		for (String preAiId : preAiIds) {
 			assertTrue(draft.dependencies().contains(
 				new com.aidevos.orchestrator.plan.Dependency(preAiId, ai.id(), true)),
@@ -287,8 +335,8 @@ class HermesPlannerToolRoutingPrecedenceTest {
 		for (int i = aiIndex + 1; i < steps.size(); i++) {
 			if (steps.get(i).executionType() == StepExecutionType.TOOL_STEP) {
 				String command = String.valueOf(steps.get(i).toolArguments().get("command"));
-				assertTrue(List.of("compile", "diff_check").contains(command),
-					"AI 之后的 TOOL_STEP 只能是 POST_AI validation: " + command);
+				assertTrue(List.of("apply", "compile", "diff_check").contains(command),
+					"AI 之后的 TOOL_STEP 只能是 patch.apply / POST_AI validation: " + command);
 			}
 		}
 	}
@@ -308,27 +356,30 @@ class HermesPlannerToolRoutingPrecedenceTest {
 			"纯 READ_ONLY Tool plan 必须保持 search→read→bookkeeping（无 AI_STEP、无重排）");
 	}
 
-	/** 场景 8：纯 AI READ_WRITE plan 行为不变（单 AI_STEP + bookkeeping）。 */
+	/** 场景 8：纯 AI READ_WRITE plan → AI_STEP(Proposal) → patch.apply → bookkeeping。 */
 	@Test
 	void pureAiReadWritePlanUnchanged() {
 		PlanDraft draft = planner.plan(readWriteRequest(
 			"修复 UserService 的导入错误"));
 
-		assertEquals(List.of("AI_STEP", "SYSTEM_STEP"),
+		assertEquals(List.of("AI_STEP", "TOOL_STEP", "SYSTEM_STEP"),
 			draft.steps().stream().map(s -> s.executionType().name()).toList(),
-			"纯 AI READ_WRITE plan 保持 AI_STEP→bookkeeping");
-		assertTrue(draft.steps().getFirst().requiresWorkspaceChange());
+			"纯 AI READ_WRITE plan = AI_STEP(Proposal)→patch.apply→bookkeeping");
+		assertFalse(draft.steps().getFirst().requiresWorkspaceChange(),
+			"AI_STEP 不再要求 workspace change");
+		assertTrue(draft.steps().get(1).requiresWorkspaceChange(),
+			"patch.apply 承担 requiresWorkspaceChange");
 	}
 
-	/** 场景 9：只有 post-validation tool + AI → AI 在前，validation 在后。 */
+	/** 场景 9：只有 post-validation tool + AI → AI(Proposal) → patch → validation 在后。 */
 	@Test
 	void postValidationOnlyOrderedAfterAi() {
 		PlanDraft draft = planner.plan(readWriteRequest(
 			"修复 UserService 的导入错误，然后编译"));
 
-		assertEquals(List.of("AI_STEP", "TOOL_STEP", "SYSTEM_STEP"),
+		assertEquals(List.of("AI_STEP", "TOOL_STEP", "TOOL_STEP", "SYSTEM_STEP"),
 			draft.steps().stream().map(s -> s.executionType().name()).toList(),
-			"只有 POST_AI tool 时 AI 必须在 validation 之前");
+			"AI(Proposal)→patch.apply→compile→bookkeeping");
 	}
 
 	/** 场景 10：fail-closed —— PRE_AI 有 artifact 但 AI_CHANGE 不消费 → 拒绝生成。 */
@@ -571,15 +622,15 @@ class HermesPlannerToolRoutingPrecedenceTest {
 			"纯解释目标 → AI→bookkeeping");
 	}
 
-	/** 场景 E：README_WRITE 修改目标 → PRE_AI → AI/change → POST_AI/verify → bookkeeping（不回归）。 */
+	/** 场景 E：README_WRITE 修改目标 → PRE_AI → AI/Proposal → patch.apply → POST_AI/verify → bookkeeping。 */
 	@Test
 	void readWriteFullChainUnchanged() {
 		PlanDraft draft = planner.plan(readWriteRequest(
 			"搜索 ToolExecutionService，读取 execution/tool/ToolExecutionService.java，修复错误提示，然后编译和 git diff --check"));
 
 		assertEquals(List.of("TOOL_STEP", "TOOL_STEP", "AI_STEP", "TOOL_STEP",
-				"TOOL_STEP", "SYSTEM_STEP"), stepTypes(draft),
-			"README_WRITE → search→read→AI→compile→diff_check→bookkeeping");
+				"TOOL_STEP", "TOOL_STEP", "SYSTEM_STEP"), stepTypes(draft),
+			"README_WRITE → search→read→AI(Proposal)→patch.apply→compile→diff_check→bookkeeping");
 	}
 
 	/** 统一规则集成：README_ONLY mixed plan 的 AI_STEP 同样消费 PRE_AI artifacts（contract 一致）。 */

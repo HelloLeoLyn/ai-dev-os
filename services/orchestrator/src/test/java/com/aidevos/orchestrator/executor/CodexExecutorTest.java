@@ -337,6 +337,81 @@ class CodexExecutorTest {
 		assertTrue(result.isSuccess());
 	}
 
+	// ==================== STRUCTURED-CODE-CHANGE-EXECUTOR-V1：proposal 模式 ====================
+
+	private static final String PROPOSAL_JSONL = """
+		{"type":"thread.started","thread_id":"t-1"}
+		{"type":"turn.started"}
+		{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"{\\\"summary\\\":\\\"fix\\\",\\\"changes\\\":[{\\\"operation\\\":\\\"replace_text\\\",\\\"path\\\":\\\"a.txt\\\",\\\"oldText\\\":\\\"x\\\",\\\"newText\\\":\\\"y\\\"}]}"}}
+		{"type":"turn.completed"}
+		""";
+
+	private static ExecutionContext proposalContext() {
+		ExecutionContext context = new ExecutionContext();
+		context.setTaskId("task-1");
+		context.setDescription("Fix the hello message");
+		context.setWorkspace("/workspace/project");
+		context.getParameters().put("executionMode", "READ_WRITE");
+		context.getParameters().put("sandbox", "read-only");
+		context.getParameters().put("outputSchema", "code-change-proposal");
+		return context;
+	}
+
+	@Test
+	void proposalModeProducesCodeChangeProposalArtifactAndUsesReadOnlySandbox() {
+		CommandExecutor commandExecutor = mock(CommandExecutor.class);
+		CommandResult commandResult = new CommandResult();
+		commandResult.setSuccess(true);
+		commandResult.setExitCode(0);
+		commandResult.setOutput(PROPOSAL_JSONL);
+		when(commandExecutor.execute(any(CommandOptions.class))).thenReturn(commandResult);
+
+		ExecutionResult result = executor(commandExecutor, "/workspace/project")
+			.execute(proposalContext());
+
+		ArgumentCaptor<CommandOptions> optionsCaptor = ArgumentCaptor.forClass(CommandOptions.class);
+		verify(commandExecutor).execute(optionsCaptor.capture());
+		List<String> command = optionsCaptor.getValue().getCommand();
+		assertEquals("read-only", command.get(command.indexOf("--sandbox") + 1),
+			"proposal 模式 AI_STEP 必须使用只读 sandbox");
+		assertTrue(result.isSuccess(), result.getMessage());
+		assertEquals("read-only", result.getMetadata().get("sandbox"));
+		assertTrue(result.getArtifacts().stream().anyMatch(artifact ->
+			"code-change-proposal".equals(artifact.getType())
+				&& "code-change-proposal.json".equals(artifact.getName())
+				&& "application/json".equals(artifact.getMediaType())
+				&& artifact.getContent() != null
+				&& artifact.getContent().contains("\"operation\":\"replace_text\"")),
+			"proposal 模式必须产出 code-change-proposal artifact");
+	}
+
+	@Test
+	void proposalModeFailsWhenOutputIsNotValidProposal() {
+		CommandExecutor commandExecutor = mock(CommandExecutor.class);
+		CommandResult commandResult = new CommandResult();
+		commandResult.setSuccess(true);
+		commandResult.setExitCode(0);
+		// 模型输出文本伪工具调用（R2/R3/R4 实证形态）——不得被当作修改成功。
+		commandResult.setOutput("""
+			{"type":"thread.started","thread_id":"t-1"}
+			{"type":"turn.started"}
+			{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"<{\\\"type\\\":\\\"function\\\",\\\"functionName\\\":\\\"functions.exec\\\",\\\"parameters\\\":{\\\"cmd\\\":\\\"sed -i ...\\\"}}>"}}
+			{"type":"turn.completed"}
+			""");
+		when(commandExecutor.execute(any(CommandOptions.class))).thenReturn(commandResult);
+
+		ExecutionResult result = executor(commandExecutor, "/workspace/project")
+			.execute(proposalContext());
+
+		assertFalse(result.isSuccess(), "文本伪工具调用必须导致 AI_STEP 失败");
+		assertEquals("INVALID_CODE_CHANGE_PROPOSAL", result.getMetadata().get("errorCode"));
+		assertTrue(result.getMessage().contains("Invalid code change proposal"),
+			result.getMessage());
+		assertFalse(result.getArtifacts().stream()
+			.anyMatch(artifact -> "code-change-proposal".equals(artifact.getType())),
+			"非法 Proposal 不得产出 artifact");
+	}
+
 	private CodexExecutor executor(CommandExecutor commandExecutor, String workspace) {
 		return executor(commandExecutor, workspace, new CodexProperties(), defaultResolver());
 	}
@@ -374,6 +449,7 @@ class CodexExecutorTest {
 		properties.setTimeout(Duration.ofMinutes(1));
 		CodexOutputSchemaProvider schemaProvider = mock(CodexOutputSchemaProvider.class);
 		when(schemaProvider.path()).thenReturn("/tmp/schema.json");
+		when(schemaProvider.proposalPath()).thenReturn("/tmp/proposal-schema.json");
 		CodexModelCatalogProvider catalogProvider = mock(CodexModelCatalogProvider.class);
 		when(catalogProvider.catalogPath(any())).thenReturn("/tmp/ai-dev-os-model-catalog.json");
 		UntrackedArtifactCollector untrackedCollector = mock(UntrackedArtifactCollector.class);

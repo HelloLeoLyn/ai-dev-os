@@ -63,6 +63,9 @@ public class ToolExecutionService {
 			if (request.tool() == DeterministicTool.SEARCH) {
 				return executeSearch(request, started);
 			}
+			if (request.tool() == DeterministicTool.PATCH) {
+				return executePatch(request, started);
+			}
 			CommandOptions options = new CommandOptions();
 			options.setCommand(command(request));
 			options.setWorkingDirectory(request.workdir());
@@ -283,6 +286,46 @@ public class ToolExecutionService {
 			Duration.between(started, Instant.now()).toMillis(), null);
 	}
 
+	// ==================== STRUCTURED-CODE-CHANGE-EXECUTOR-V1：确定性 patch.apply ====================
+
+	/**
+	 * patch apply：读取 code-change-proposal input artifact，在 workdir（必须是
+	 * 当前 READY ExecutionWorkspace）内确定性应用；产生真实 git diff 作为输出；
+	 * 无真实变更则失败。所有安全校验在 PatchApplier 内 fail-closed。
+	 */
+	private ToolExecutionResult executePatch(ToolExecutionRequest request, Instant started) {
+		if (request.arguments().isEmpty() || !"apply".equals(request.arguments().get(0))) {
+			return new ToolExecutionResult(request.tool(), false, -1, null,
+				"PATCH requires subcommand: apply", 0, FailureClass.USAGE_LIMIT);
+		}
+		String proposal = request.inputs().get("proposal");
+		if (proposal == null || proposal.isBlank()) {
+			return new ToolExecutionResult(request.tool(), false, -1, null,
+				"PATCH apply requires the 'proposal' input artifact from the AI step", 0,
+				FailureClass.PATCH_APPLY_FAILED);
+		}
+		if (request.workdir() == null || request.workdir().isBlank()) {
+			return new ToolExecutionResult(request.tool(), false, -1, null,
+				"PATCH apply requires a working directory", 0, FailureClass.PATCH_APPLY_FAILED);
+		}
+		PatchApplier.ApplyResult applied = PatchApplier.apply(request.workdir(), proposal);
+		if (!applied.success()) {
+			return new ToolExecutionResult(request.tool(), false, -1, null, applied.error(),
+				Duration.between(started, Instant.now()).toMillis(),
+				FailureClass.PATCH_APPLY_FAILED);
+		}
+		CommandOptions options = new CommandOptions();
+		options.setCommand(List.of("git", "diff"));
+		options.setWorkingDirectory(request.workdir());
+		options.setTimeout(DEFAULT_TIMEOUT);
+		CommandResult diff = commandExecutor.execute(options);
+		String output = diff.isSuccess() ? diff.getOutput()
+			: "Patch applied but git diff unavailable: "
+				+ (diff.getError() == null ? "" : diff.getError());
+		return new ToolExecutionResult(request.tool(), true, 0, output, null,
+			Duration.between(started, Instant.now()).toMillis(), null);
+	}
+
 	// ==================== 安全辅助 ====================
 
 	private static final int MAX_LIST_ENTRIES = 200;
@@ -400,6 +443,7 @@ public class ToolExecutionService {
 			case HTTP_HEALTH -> throw new IllegalStateException("HTTP_HEALTH is executed directly");
 			case FS -> throw new IllegalStateException("FS is executed directly");
 			case SEARCH -> throw new IllegalStateException("SEARCH is executed directly");
+			case PATCH -> throw new IllegalStateException("PATCH is executed directly");
 		};
 	}
 

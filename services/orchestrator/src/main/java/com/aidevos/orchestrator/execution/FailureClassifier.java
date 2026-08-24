@@ -100,7 +100,8 @@ public class FailureClassifier {
 		return switch (failureClass) {
 			case NETWORK_ERROR, HEALTH_CHECK_FAILED ->
 				FailureSeverity.L0_RECOVERABLE;
-			case BUILD_FAILED, TEST_FAILED, CODE_LOGIC_ERROR, EXECUTOR_FAILED, UNKNOWN ->
+			case BUILD_FAILED, TEST_FAILED, CODE_LOGIC_ERROR, EXECUTOR_FAILED, UNKNOWN,
+				PATCH_APPLY_FAILED ->
 				FailureSeverity.L1_AI_RECOVERABLE;
 			case GIT_CONFLICT, APPROVAL_REQUIRED, QUALITY_GATE_APPROVAL, AMBIGUOUS_STATE ->
 				FailureSeverity.L2_HUMAN_DECISION;
@@ -122,7 +123,8 @@ public class FailureClassifier {
 		return switch (failureClass) {
 			case NETWORK_ERROR, HEALTH_CHECK_FAILED -> FailureResponse.RETRY_TOOL;
 			case CODE_LOGIC_ERROR -> FailureResponse.REPLAN_AI;
-			case BUILD_FAILED, TEST_FAILED, EXECUTOR_FAILED, UNKNOWN -> FailureResponse.RETRY_AI;
+			case BUILD_FAILED, TEST_FAILED, EXECUTOR_FAILED, UNKNOWN, PATCH_APPLY_FAILED ->
+				FailureResponse.RETRY_AI;
 			case GIT_CONFLICT, APPROVAL_REQUIRED, QUALITY_GATE_APPROVAL, AMBIGUOUS_STATE,
 				CREDENTIAL_MISSING, MODEL_NOT_FOUND, PROVIDER_DISABLED, PERMISSION_DENIED,
 				REMOTE_AUTHORITY_REQUIRED, USAGE_LIMIT -> FailureResponse.REQUEST_HUMAN;
@@ -148,7 +150,8 @@ public class FailureClassifier {
 			case CREDENTIAL_MISSING -> RecommendedAction.FIX_CREDENTIAL;
 			case STATE_CORRUPTION, DATABASE_UNAVAILABLE, UNKNOWN_FATAL ->
 				RecommendedAction.ABORT;
-			case BUILD_FAILED, TEST_FAILED, CODE_LOGIC_ERROR, EXECUTOR_FAILED, UNKNOWN ->
+			case BUILD_FAILED, TEST_FAILED, CODE_LOGIC_ERROR, EXECUTOR_FAILED, UNKNOWN,
+				PATCH_APPLY_FAILED ->
 				RecommendedAction.REVIEW_CODE;
 			case USAGE_LIMIT, GIT_CONFLICT, APPROVAL_REQUIRED, QUALITY_GATE_APPROVAL,
 				AMBIGUOUS_STATE, PERMISSION_DENIED, REMOTE_AUTHORITY_REQUIRED,
@@ -202,6 +205,10 @@ public class FailureClassifier {
 		}
 		if (containsAny(lower, "executor failed")) {
 			return FailureClass.EXECUTOR_FAILED;
+		}
+		if (containsAny(lower, "code change proposal", "proposal produced no real change",
+				"oldtext not found", "oldtext is not unique", "patch apply")) {
+			return FailureClass.PATCH_APPLY_FAILED;
 		}
 		return FailureClass.UNKNOWN;
 	}

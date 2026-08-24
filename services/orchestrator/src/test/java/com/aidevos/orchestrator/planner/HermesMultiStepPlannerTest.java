@@ -75,7 +75,7 @@ class HermesMultiStepPlannerTest {
 	}
 
 	@Test
-	void shouldRouteReadWriteSingleStepToCoderWithCodexArtifactContract() {
+	void shouldRouteReadWriteSingleStepToCoderWithProposalContract() {
 		PlanSnapshot ordered = new PlanSnapshot(List.of(
 			new PlanSnapshot.AgentSnapshot("planner", "mock", List.of("planning", "analysis"),
 				null, true),
@@ -89,17 +89,25 @@ class HermesMultiStepPlannerTest {
 			HermesPlanner.NAME, null, "prompt-v1", Map.of(), ordered,
 			Map.of("executionMode", "READ_WRITE"));
 
-		var step = planner.plan(request).steps().getFirst();
+		PlanDraft draft = planner.plan(request);
+		var step = draft.steps().getFirst();
 
 		assertEquals("coder", step.assignment().agentName());
 		assertEquals(List.of("coding", "git"), step.assignment().requiredCapabilities());
+		// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：AI_STEP 产出 code-change-proposal artifact
 		assertEquals(1, step.expectedArtifacts().size());
-		assertEquals("git-diff", step.expectedArtifacts().getFirst().type());
-		assertEquals("changes.patch", step.expectedArtifacts().getFirst().name());
-		assertEquals("text/plain", step.expectedArtifacts().getFirst().mediaType());
+		assertEquals("code-change-proposal", step.expectedArtifacts().getFirst().type());
+		assertEquals("code-change-proposal.json", step.expectedArtifacts().getFirst().name());
+		assertEquals("application/json", step.expectedArtifacts().getFirst().mediaType());
 		assertTrue(step.expectedArtifacts().getFirst().required());
 		assertEquals(1, step.expectedArtifacts().getFirst().minimumCount());
-		assertTrue(step.requiresWorkspaceChange());
+		assertFalse(step.requiresWorkspaceChange());
+		assertEquals("read-only", step.parameters().get("sandbox"));
+		assertEquals("code-change-proposal", step.parameters().get("outputSchema"));
+		assertTrue(draft.steps().stream().anyMatch(s ->
+			s.executionType() == StepExecutionType.TOOL_STEP
+				&& "patch".equals(s.toolName()) && s.requiresWorkspaceChange()),
+			"patch.apply TOOL_STEP 必须存在并承担 requiresWorkspaceChange");
 	}
 
 	@Test
@@ -112,19 +120,23 @@ class HermesMultiStepPlannerTest {
 
 		Plan plan = planner.plan(request).toPlan();
 
-		assertEquals(List.of("fix-code", "compile", "test"),
+		// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：fix-code(Proposal) → apply-patch → compile → test
+		assertEquals(List.of("fix-code", "apply-patch", "compile", "test"),
 			plan.steps().stream().map(step -> step.id()).toList());
 		assertEquals(List.of(StepExecutionType.AI_STEP, StepExecutionType.TOOL_STEP,
-			StepExecutionType.TOOL_STEP),
+			StepExecutionType.TOOL_STEP, StepExecutionType.TOOL_STEP),
 			plan.steps().stream().map(step -> step.executionType()).toList());
-		assertEquals("maven", plan.steps().get(1).toolName());
-		assertEquals("compile", plan.steps().get(1).toolArguments().get("command"));
+		assertEquals("patch", plan.steps().get(1).toolName());
+		assertEquals("apply", plan.steps().get(1).toolArguments().get("command"));
+		assertTrue(plan.steps().get(1).requiresWorkspaceChange());
 		assertEquals("maven", plan.steps().get(2).toolName());
-		assertEquals("test", plan.steps().get(2).toolArguments().get("command"));
+		assertEquals("compile", plan.steps().get(2).toolArguments().get("command"));
+		assertEquals("maven", plan.steps().get(3).toolName());
+		assertEquals("test", plan.steps().get(3).toolArguments().get("command"));
 		assertEquals("FAST", plan.snapshot().plannerMetadata().get("validationProfile"));
 		assertEquals("/tmp/user-service",
 			plan.snapshot().plannerMetadata().get("workspacePath"));
-		assertEquals("/tmp/user-service", plan.steps().get(1).parameters().get("workingDirectory"));
+		assertEquals("/tmp/user-service", plan.steps().get(2).parameters().get("workingDirectory"));
 		assertTrue(validator.validate(plan).valid());
 	}
 

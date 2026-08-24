@@ -686,9 +686,12 @@ public class PlanScheduler {
 			throw new IllegalStateException("Deterministic tool execution service unavailable");
 		}
 		ExecutionBudget budget = ExecutionBudget.resolve(plannerMetadata(run));
+		// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：TOOL_STEP 消费前置步骤 artifact
+		// （如 patch.apply 消费 AI 的 code-change-proposal），经 inputArtifacts 解析。
+		Map<String, String> inputs = resolveToolInputs(run, definition);
 		ToolExecutionRequest request = ToolExecutionRequest.of(deterministicTool(definition),
 			arguments(definition), stepWorkingDirectory(definition, workspacePath(run)),
-			stepTimeout(definition));
+			stepTimeout(definition), Map.of(), inputs);
 		ToolExecutionResult result = null;
 		int maxRetries = Math.max(0, budget.maxToolRetries());
 		for (int attemptNumber = 0; attemptNumber <= maxRetries; attemptNumber++) {
@@ -979,6 +982,28 @@ public class PlanScheduler {
 			? "shell" : definition.toolName();
 		return DeterministicTool.fromName(toolName).orElseThrow(() ->
 			new IllegalStateException("Unsupported deterministic tool: " + toolName));
+	}
+
+	/**
+	 * STRUCTURED-CODE-CHANGE-EXECUTOR-V1：把 TOOL_STEP 的 inputArtifacts 解析为
+	 * inputKey → content 映射（复用 AI 步骤的 resolveInputs，含 ExecutionRecord
+	 * fallback）。required artifact 缺失时 resolveInputs 抛异常 fail-closed。
+	 */
+	private Map<String, String> resolveToolInputs(PlanRun run, PlanStep definition) {
+		if (definition.inputArtifacts().isEmpty()) {
+			return Map.of();
+		}
+		Map<String, Object> resolved = resolveInputs(run, definition);
+		Map<String, String> inputs = new java.util.LinkedHashMap<>();
+		for (Map.Entry<String, Object> entry : resolved.entrySet()) {
+			if (entry.getValue() instanceof Map<?, ?> value) {
+				Object content = value.get("content");
+				if (content != null) {
+					inputs.put(entry.getKey(), String.valueOf(content));
+				}
+			}
+		}
+		return inputs;
 	}
 
 	private String stepWorkingDirectory(PlanStep definition, String workspacePath) {

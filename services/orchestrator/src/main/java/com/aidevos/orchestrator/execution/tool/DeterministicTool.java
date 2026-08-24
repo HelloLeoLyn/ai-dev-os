@@ -14,7 +14,8 @@ public enum DeterministicTool {
 	WORKSPACE,
 	VALIDATION,
 	FS,
-	SEARCH;
+	SEARCH,
+	PATCH;
 
 	/**
 	 * Resolves a planner-declared tool name to the deterministic tool allowlist.
@@ -34,6 +35,7 @@ public enum DeterministicTool {
 			case "validation" -> Optional.of(VALIDATION);
 			case "fs", "file" -> Optional.of(FS);
 			case "search", "grep", "find" -> Optional.of(SEARCH);
+			case "patch" -> Optional.of(PATCH);
 			default -> Optional.empty();
 		};
 	}

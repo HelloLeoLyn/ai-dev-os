@@ -46,6 +46,47 @@ class CodexOutputSchemaProviderTest {
 		}
 	}
 
+	private JsonNode proposalSchema() throws IOException {
+		CodexOutputSchemaProvider provider = new CodexOutputSchemaProvider();
+		provider.initialize();
+		try {
+			return objectMapper.readTree(Files.readString(Path.of(provider.proposalPath())));
+		} finally {
+			provider.cleanup();
+		}
+	}
+
+	// ==================== STRUCTURED-CODE-CHANGE-EXECUTOR-V1：proposal schema DeepSeek 兼容 ====================
+
+	@Test
+	void proposalSchemaHasNoRefsOrDefs() throws IOException {
+		JsonNode schema = proposalSchema();
+		assertNoRefOrDefs(schema, "$");
+	}
+
+	@Test
+	void proposalSchemaEnumNodesHaveExplicitType() throws IOException {
+		JsonNode schema = proposalSchema();
+		assertEnumHasExplicitType(schema, "$");
+	}
+
+	@Test
+	void proposalSchemaDeclaresStrictStructure() throws IOException {
+		JsonNode schema = proposalSchema();
+		assertEquals(Set.of("summary", "changes"), requiredNames(schema));
+		JsonNode change = schema.path("properties").path("changes").path("items");
+		assertEquals(Set.of("operation", "path", "oldText", "newText"),
+			requiredNames(change));
+		assertEquals(Set.of("replace_text", "create_file"),
+			enumValues(change.path("properties").path("operation").path("enum")));
+	}
+
+	private static Set<String> enumValues(JsonNode enumNode) {
+		java.util.LinkedHashSet<String> values = new java.util.LinkedHashSet<>();
+		enumNode.forEach(value -> values.add(value.asText()));
+		return values;
+	}
+
 	// ==================== 1-4：无 $ref/$defs + 显式 type ====================
 
 	@Test
@@ -370,6 +411,12 @@ class CodexOutputSchemaProviderTest {
 				"analysis schema path must differ from result schema path");
 			assertTrue(provider.path(true).contains("analysis"),
 				"project-analysis must use the analysis schema file");
+			assertTrue(provider.proposalPath().contains("code-change-proposal"),
+				"proposal schema path must be distinct");
+			assertFalse(provider.path().equals(provider.proposalPath()),
+				"proposal schema must differ from result schema");
+			assertFalse(provider.path(true).equals(provider.proposalPath()),
+				"proposal schema must differ from analysis schema");
 		} finally {
 			provider.cleanup();
 		}

@@ -26,7 +26,7 @@ class OrchestratorApplicationTests {
 
 	@Test
 	void remoteGitServiceWiresRealRemotePushApprovalService() {
-		assertNotNull(remotePushApprovalService);
+		assertNotNull(remotePushApprovalService);																																																		
 		assertTrue(remoteGitService.requiresRemotePushApproval());
 	}
 

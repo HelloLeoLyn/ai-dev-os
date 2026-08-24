@@ -58,10 +58,21 @@ public class CodexCommandBuilder {
 		command.add(resolvedModel(context));
 		addProviderOverrides(context, command);
 		command.addAll(List.of("exec", "--cd", workspacePath, "--sandbox", sandbox.cliValue(),
-			"--json", "--output-schema", projectAnalysis(context)
-				? schemaProvider.path(true) : schemaProvider.path()));
+			"--json", "--output-schema", outputSchemaPath(context)));
 		command.add(handoff == null ? promptBuilder.build(context) : promptBuilder.build(context, handoff));
 		return List.copyOf(command);
+	}
+
+	/**
+	 * STRUCTURED-CODE-CHANGE-EXECUTOR-V1：输出 Schema 选择。
+	 * proposal 模式（outputSchema=code-change-proposal）→ CodeChangeProposal Schema；
+	 * project-analysis → analysis Schema；其余 → 默认 result Schema。
+	 */
+	private String outputSchemaPath(ExecutionContext context) {
+		if ("code-change-proposal".equals(contextString(context, "outputSchema"))) {
+			return schemaProvider.proposalPath();
+		}
+		return projectAnalysis(context) ? schemaProvider.path(true) : schemaProvider.path();
 	}
 
 	private void addProviderOverrides(ExecutionContext context, List<String> command) {

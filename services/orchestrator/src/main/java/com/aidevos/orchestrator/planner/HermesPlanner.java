@@ -69,11 +69,36 @@ public class HermesPlanner implements Planner {
 			? new AgentAssignment(null, readWrite ? List.of("coding", "git") : List.of(), List.of())
 			: new AgentAssignment(agent.name(), readWrite ? List.of("coding", "git")
 				: agent.capabilities(), List.of());
+		if (readWrite) {
+			// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：README_WRITE 单步 fallback 同样走
+			// proposal 模式——AI_STEP 只产 CodeChangeProposal，patch.apply 确定性写入。
+			PlanStep proposalStep = new PlanStep("step-1", "Handle request", request.goal(),
+				StepStatus.PLANNED, assignment,
+				Map.of("sandbox", "read-only", "outputSchema", "code-change-proposal"),
+				List.of(), null, null, Map.of(),
+				List.of(new ExpectedArtifact("code-change-proposal",
+					"code-change-proposal.json", "application/json", true, 1)),
+				RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
+				StepExecutionType.AI_STEP);
+			PlanStep patchStep = new PlanStep("step-2", "Apply code change proposal",
+				"Deterministically apply the CodeChangeProposal produced by the AI step",
+				StepStatus.PLANNED, assignment, Map.of(),
+				List.of(new ArtifactReference("step-1", "code-change-proposal",
+					"code-change-proposal.json", "proposal", true)),
+				"deterministic", "patch", Map.of("command", "apply"),
+				coderExpectedArtifacts(), RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN,
+				false, null, true, StepExecutionType.TOOL_STEP);
+			PlanStep[] steps = {proposalStep, patchStep};
+			return new PlanDraft("plan-" + request.requestId(), 1, request.goal(),
+				List.of(steps),
+				List.of(new Dependency("step-1", "step-2", true)),
+				request.snapshot(), name(), request.model(), request.promptVersion(),
+				request.metadata());
+		}
 		PlanStep step = new PlanStep("step-1", "Handle request", request.goal(),
 			StepStatus.PLANNED, assignment, null, null, Map.of(),
-			readWrite ? coderExpectedArtifacts()
-				: List.of(new ExpectedArtifact("result", "result", "application/json", true, 1)),
-			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, readWrite);
+			List.of(new ExpectedArtifact("result", "result", "application/json", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, false);
 		return new PlanDraft("plan-" + request.requestId(), 1, request.goal(), List.of(step),
 			List.of(), request.snapshot(), name(), request.model(), request.promptVersion(),
 			request.metadata());
@@ -121,11 +146,21 @@ public class HermesPlanner implements Planner {
 		if (!hasAiStep) {
 			return;
 		}
-		List<String> preAiIds = steps.stream()
-			.filter(step -> step.executionType() == StepExecutionType.TOOL_STEP)
-			.filter(step -> !step.expectedArtifacts().isEmpty())
-			.map(PlanStep::id)
-			.toList();
+		// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：只统计第一个 AI_STEP 之前的 TOOL_STEP
+		// （PRE_AI producer）。AI 之后的 POST_AI 工具（如 patch.apply，自带
+		// expectedArtifacts=git-diff）不是 PRE_AI producer，不得计入消费要求。
+		List<String> preAiIds = new java.util.ArrayList<>();
+		boolean seenAi = false;
+		for (PlanStep step : steps) {
+			if (step.executionType() == StepExecutionType.AI_STEP) {
+				seenAi = true;
+				continue;
+			}
+			if (!seenAi && step.executionType() == StepExecutionType.TOOL_STEP
+					&& !step.expectedArtifacts().isEmpty()) {
+				preAiIds.add(step.id());
+			}
+		}
 		if (preAiIds.isEmpty()) {
 			return;
 		}
@@ -284,13 +319,18 @@ public class HermesPlanner implements Planner {
 					AgentAssignment aiAssignment = readWrite
 						? coder
 						: selectReadOnlyAnalyst(request.snapshot());
+					// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：README_WRITE 代码生成 AI_STEP 只
+					// 输出 CodeChangeProposal（只读 sandbox，不修改文件、不调用写工具）；
+					// requiresWorkspaceChange 移到 AI 之后的 patch.apply TOOL_STEP。
 					Map<String, Object> aiParameters = readWrite
-						? Map.of("sandbox", "workspace-write")
+						? Map.of("sandbox", "read-only", "outputSchema", "code-change-proposal")
 						: Map.of("sandbox", "read-only");
 					// READ-ONLY-ANALYST-AGENT-V1：README_ONLY 产物与 CodexExecutor 实际支持一致
 					// （codex-result/text/plain），与 projectAnalysisPlan 统一，消除
 					// EXPECTED_ARTIFACT_UNSUPPORTED_BY_EXECUTOR。
-					List<ExpectedArtifact> aiArtifacts = readWrite ? coderExpectedArtifacts()
+					List<ExpectedArtifact> aiArtifacts = readWrite
+						? List.of(new ExpectedArtifact("code-change-proposal",
+							"code-change-proposal.json", "application/json", true, 1))
 						: List.of(new ExpectedArtifact("codex-result", "codex-result.txt",
 							"text/plain", true, 1));
 					// PLANNER-PIPELINE-CONSOLIDATION-V1：AI_STEP 统一消费前序 PRE_AI 工具产物
@@ -300,7 +340,7 @@ public class HermesPlanner implements Planner {
 					yield new PlanStep(id, "Modify code", request.goal(),
 						StepStatus.PLANNED, aiAssignment, aiParameters,
 						aiInputs, null, null, Map.of(), aiArtifacts,
-						RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, readWrite,
+						RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
 						StepExecutionType.AI_STEP);
 				}
 				case TOOL -> {
@@ -392,6 +432,24 @@ public class HermesPlanner implements Planner {
 			previousId = id;
 			steps.add(step);
 			index++;
+			// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：README_WRITE 的 AI_STEP 之后插入确定性
+			// patch.apply TOOL_STEP——消费 AI 的 code-change-proposal artifact（required），
+			// requiresWorkspaceChange=true（写入只由确定性工具完成，模型不再碰写通道）。
+			if (readWrite && step.executionType() == StepExecutionType.AI_STEP) {
+				String patchId = "step-" + index + "-patch";
+				PlanStep patchStep = new PlanStep(patchId, "Apply code change proposal",
+					"Deterministically apply the CodeChangeProposal produced by the AI step",
+					StepStatus.PLANNED, coder, Map.copyOf(toolParameters),
+					List.of(new ArtifactReference(id, "code-change-proposal",
+						"code-change-proposal.json", "proposal", true)),
+					"deterministic", "patch", Map.of("command", "apply"),
+					coderExpectedArtifacts(), RetryPolicy.noRetry(),
+					FailurePolicy.STOP_PLAN, false, null, true, StepExecutionType.TOOL_STEP);
+				addDependency(dependencies, id, patchId, true);
+				steps.add(patchStep);
+				previousId = patchId;
+				index++;
+			}
 		}
 		// Real system bookkeeping: every natural plan ends with a SYSTEM_STEP
 		// that records the run deterministically (never an AI job).
@@ -468,10 +526,24 @@ public class HermesPlanner implements Planner {
 		compileParameters.put("timeoutSeconds", 300);
 		testParameters.put("timeoutSeconds", 300);
 
+		// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：fix-code 改为 proposal 模式（只读、产
+		// CodeChangeProposal），随后由确定性 apply-patch TOOL_STEP 写入 worktree。
 		PlanStep fixCode = new PlanStep("fix-code", "Modify code", request.goal(),
-			StepStatus.PLANNED, coder, Map.of("sandbox", "workspace-write"), List.of(),
-			null, null, Map.of(), coderExpectedArtifacts(), RetryPolicy.noRetry(),
-			FailurePolicy.STOP_PLAN, false, null, true, StepExecutionType.AI_STEP);
+			StepStatus.PLANNED, coder,
+			Map.of("sandbox", "read-only", "outputSchema", "code-change-proposal"),
+			List.of(), null, null, Map.of(),
+			List.of(new ExpectedArtifact("code-change-proposal",
+				"code-change-proposal.json", "application/json", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
+			StepExecutionType.AI_STEP);
+		PlanStep applyPatch = new PlanStep("apply-patch", "Apply code change proposal",
+			"Deterministically apply the CodeChangeProposal produced by the AI step",
+			StepStatus.PLANNED, coder, Map.copyOf(compileParameters),
+			List.of(new ArtifactReference("fix-code", "code-change-proposal",
+				"code-change-proposal.json", "proposal", true)),
+			"deterministic", "patch", Map.of("command", "apply"),
+			coderExpectedArtifacts(), RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN,
+			false, null, true, StepExecutionType.TOOL_STEP);
 		PlanStep compile = new PlanStep("compile", "Compile", "Compile the modified code",
 			StepStatus.PLANNED, coder, Map.copyOf(compileParameters), List.of(),
 			"deterministic", "maven", Map.of("command", "compile"), List.of(),
@@ -491,9 +563,10 @@ public class HermesPlanner implements Planner {
 			testArgs, List.of(), RetryPolicy.noRetry(),
 			FailurePolicy.STOP_PLAN, false, null, false, StepExecutionType.TOOL_STEP);
 
-		List<PlanStep> steps = new java.util.ArrayList<>(List.of(fixCode, compile));
+		List<PlanStep> steps = new java.util.ArrayList<>(List.of(fixCode, applyPatch, compile));
 		List<Dependency> dependencies = new java.util.ArrayList<>(
-			List.of(new Dependency("fix-code", "compile", false)));
+			List.of(new Dependency("fix-code", "apply-patch", true),
+				new Dependency("apply-patch", "compile", false)));
 		if (testTarget.isPresent()) {
 			steps.add(test);
 			dependencies.add(new Dependency("compile", "test", false));

@@ -68,6 +68,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -1413,6 +1414,65 @@ class PlanSchedulerTest {
 
 		verify(workspaceService, never()).ensureReady(any());
 		assertEquals(StepRunStatus.SUCCESS, run.getSteps().getFirst().getStatus());
+	}
+
+	/**
+	 * STRUCTURED-CODE-CHANGE-EXECUTOR-V1：TOOL_STEP 必须能消费前置步骤 artifact
+	 * （patch.apply 消费 AI 的 code-change-proposal）——resolveToolInputs 把
+	 * inputArtifacts 解析为 inputKey→content 传入 ToolExecutionRequest。
+	 */
+	@Test
+	void toolStepReceivesResolvedInputArtifactsFromPredecessor() {
+		ToolExecutionService toolService = mock(ToolExecutionService.class);
+		java.util.concurrent.atomic.AtomicReference<ToolExecutionRequest> patchRequest =
+			new java.util.concurrent.atomic.AtomicReference<>();
+		when(toolService.execute(any())).thenAnswer(invocation -> {
+			ToolExecutionRequest request = invocation.getArgument(0);
+			if (request.tool() == DeterministicTool.PATCH) {
+				patchRequest.set(request);
+				return new ToolExecutionResult(DeterministicTool.PATCH, true, 0,
+					"diff --git a/a.txt b/a.txt", null, 5, null);
+			}
+			return new ToolExecutionResult(DeterministicTool.SEARCH, true, 0,
+				"src/Hello.java:9:Helo", null, 5, null);
+		});
+		ExecutionWorkspaceService workspaceService = mock(ExecutionWorkspaceService.class);
+		when(workspaceService.findByTaskId("request-1")).thenReturn(new ExecutionWorkspace(
+			"ws-1", "request-1", "proj-1", "w-1",
+			"/home/administrator/workspace/ai-dev-os",
+			"/tmp/ai-dev-os-worktrees/task-request-1",
+			"git-worktree", ExecutionWorkspaceStatus.READY, "base-rev", NOW, NOW));
+		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
+		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
+			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
+		scheduler.setToolExecutionService(toolService);
+		scheduler.setExecutionWorkspaceService(workspaceService);
+		scheduler.setExecutionRecordRepository(new InMemoryExecutionRecordRepository());
+
+		PlanStep search = preAiToolStep("step-1", "search-results", "search.results");
+		PlanStep patch = new PlanStep("step-2", "Apply code change proposal", "Apply",
+			StepStatus.PLANNED, new AgentAssignment("coder", List.of("coding"), List.of()),
+			Map.of(), List.of(new ArtifactReference("step-1", "search-results",
+				"search.results", "proposal", true)),
+			"deterministic", "patch", Map.of("command", "apply"),
+			List.of(new ExpectedArtifact("git-diff", "changes.patch", "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, true,
+			StepExecutionType.TOOL_STEP);
+		Plan plan = planWithMetadata(List.of(search, patch),
+			List.of(new Dependency("step-1", "step-2", true)),
+			Map.of("executionMode", "READ_WRITE"));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+		scheduler.reconcile();
+		// 确定性 step 逐个 reconcile：第一轮执行 step-1，第二轮执行 step-2。
+		scheduler.reconcile();
+
+		assertEquals(PlanRunStatus.SUCCESS, run.getStatus(), run.getError());
+		ToolExecutionRequest request = patchRequest.get();
+		assertNotNull(request, "patch.apply TOOL_STEP 必须被调度执行");
+		assertEquals("src/Hello.java:9:Helo", request.inputs().get("proposal"),
+			"TOOL_STEP 必须收到前置步骤解析出的 input artifact 内容");
 	}
 
 	private Plan planWithMetadata(List<PlanStep> steps, List<Dependency> dependencies,

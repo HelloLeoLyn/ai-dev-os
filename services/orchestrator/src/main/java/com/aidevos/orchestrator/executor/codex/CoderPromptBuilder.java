@@ -18,6 +18,19 @@ public class CoderPromptBuilder {
 		String verification = testCommand == null
 			? "Run the smallest relevant verification available for the change."
 			: "Run this verification command if it is safe and applicable: " + testCommand;
+		String proposalMode = proposalMode(context) ? """
+
+			IMPORTANT: You are producing a code change proposal, not modifying files.
+			Do NOT call any write tools (exec, apply_patch, edit, etc.) and do NOT modify the workspace.
+			Analyze the explicit inputs and return ONLY a CodeChangeProposal JSON object matching the provided output schema:
+			{"summary": "...", "changes": [{"operation": "replace_text", "path": "...", "oldText": "...", "newText": "..."}]}
+			Rules:
+			- operation is exactly "replace_text" or "create_file"; never include shell commands or other keys.
+			- path is a workspace-relative path; never absolute, never '..'.
+			- replace_text: oldText must match the current file content exactly and uniquely; copy it verbatim from the inputs.
+			- create_file: oldText must be an empty string; the target file must not exist yet.
+			- newText is the replacement text (UTF-8); an empty string is allowed only when intentionally creating an empty file.
+			""" : "";
 		String evidenceContract = projectAnalysis(context) ? """
 
 			For project-analysis evidenceRefs, use only SOURCE_FILE or ARTIFACT.
@@ -49,9 +62,15 @@ public class CoderPromptBuilder {
 			%s
 			Task: %s
 			Explicit inputs from approved predecessor artifacts: %s
-			Return a JSON object matching the provided output schema.%s%s
+			Return a JSON object matching the provided output schema.%s%s%s
 			""".formatted(verification, context.getDescription(),
-				inputs == null ? "{}" : inputs, evidenceContract, executionHandoff);
+				inputs == null ? "{}" : inputs, proposalMode, evidenceContract, executionHandoff);
+	}
+
+	/** STRUCTURED-CODE-CHANGE-EXECUTOR-V1：proposal 模式判定。 */
+	private boolean proposalMode(ExecutionContext context) {
+		Object value = context.getParameters().get("outputSchema");
+		return value != null && "code-change-proposal".equals(String.valueOf(value));
 	}
 
 	private boolean projectAnalysis(ExecutionContext context) {

@@ -7,6 +7,7 @@ import com.aidevos.orchestrator.approval.CodingApprovalRequest;
 import com.aidevos.orchestrator.approval.CodingApprovalService;
 import com.aidevos.orchestrator.approval.ApprovalStatus;
 import com.aidevos.orchestrator.execution.ArtifactContentLimiter;
+import com.aidevos.orchestrator.execution.CodeChangeProposalParser;
 import com.aidevos.orchestrator.execution.ExecutionArtifact;
 import com.aidevos.orchestrator.execution.ExecutionContext;
 import com.aidevos.orchestrator.execution.ExecutionResult;
@@ -109,7 +110,8 @@ public class CodexExecutor implements AgentExecutor {
 	@Override
 	public ExecutionResult execute(ExecutionContext context) {
 		WorkspaceSnapshot workspace = workspaceResolver.resolve(context);
-		CodexSandbox sandbox = readOnly(context) ? CodexSandbox.READ_ONLY
+		CodexSandbox sandbox = proposalMode(context) || readOnly(context)
+			? CodexSandbox.READ_ONLY
 			: CodexSandbox.parse(codingConfig(context, "sandbox", "workspace-write"));
 		ResolvedModel resolved = resolveModel(context);
 		CodingApprovalRequest approval = approvalService.requireApproval(context, workspace.path(), sandbox);
@@ -125,7 +127,7 @@ public class CodexExecutor implements AgentExecutor {
 			return waiting;
 		}
 		ApprovedExecutionHandoff handoff = approvedExecutionHandoff(context, workspace.path(), sandbox);
-		if (!readOnly(context) && planApprovalService != null && handoff == null) {
+		if (sandbox == CodexSandbox.WORKSPACE_WRITE && planApprovalService != null && handoff == null) {
 			throw new IllegalStateException("Approved execution handoff could not be verified");
 		}
 		GitSnapshot before = gitInspector.capture(workspace.path());
@@ -141,7 +143,8 @@ public class CodexExecutor implements AgentExecutor {
 			commandResult.getExitCode(), commandResult.getOutput(), commandResult.getError(),
 			workspace.path(), after.branch().trim(), after.status(), after.diffStat());
 		return toExecutionResult(executionResult, codexOutput, sandbox, before, after,
-			contextMetadataString(context, "approvalId"), projectAnalysis(context), resolved);
+			contextMetadataString(context, "approvalId"), projectAnalysis(context),
+			proposalMode(context), resolved);
 	}
 
 	private ResolvedModel resolveModel(ExecutionContext context) {
@@ -245,9 +248,18 @@ public class CodexExecutor implements AgentExecutor {
 		return value != null && "READ_ONLY".equalsIgnoreCase(String.valueOf(value));
 	}
 
+	/**
+	 * STRUCTURED-CODE-CHANGE-EXECUTOR-V1：proposal 模式判定。
+	 * READ_WRITE 代码生成 AI_STEP 只输出 CodeChangeProposal，不修改文件。
+	 */
+	private boolean proposalMode(ExecutionContext context) {
+		Object value = context.getParameters().get("outputSchema");
+		return value != null && "code-change-proposal".equals(String.valueOf(value));
+	}
+
 	private ExecutionResult toExecutionResult(CodexExecutionResult executionResult,
 			CodexOutput codexOutput, CodexSandbox sandbox, GitSnapshot before, GitSnapshot after,
-			String approvalId, boolean projectAnalysis, ResolvedModel resolved) {
+			String approvalId, boolean projectAnalysis, boolean proposalMode, ResolvedModel resolved) {
 		ExecutionResult result = new ExecutionResult();
 		result.setSuccess(executionResult.success());
 		applyModelEvidence(result, resolved);
@@ -291,6 +303,25 @@ public class CodexExecutor implements AgentExecutor {
 				codexOutput.structuredPayload());
 			analysis.setMediaType("application/json");
 			result.getArtifacts().add(analysis);
+		}
+		// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：proposal 模式——结构化输出必须是合法
+		// CodeChangeProposal，否则 AI_STEP 直接失败（文本伪工具调用不再被当作修改成功）。
+		if (executionResult.success() && proposalMode) {
+			String payload = codexOutput.structuredPayload() == null
+				? codexOutput.summary() : codexOutput.structuredPayload();
+			CodeChangeProposalParser.ParseResult parsed = CodeChangeProposalParser.parse(payload);
+			if (!parsed.ok()) {
+				result.setSuccess(false);
+				result.setMessage("Invalid code change proposal: " + parsed.error());
+				result.getMetadata().put("errorCode", "INVALID_CODE_CHANGE_PROPOSAL");
+				result.getMetadata().put("errorMessage", result.getMessage());
+			}
+			else {
+				ExecutionArtifact proposal = textArtifact("code-change-proposal",
+					"code-change-proposal.json", parsed.canonicalJson());
+				proposal.setMediaType("application/json");
+				result.getArtifacts().add(proposal);
+			}
 		}
 		ExecutionArtifact summary = textArtifact("codex-result", "codex-result.txt",
 			result.getOutput());

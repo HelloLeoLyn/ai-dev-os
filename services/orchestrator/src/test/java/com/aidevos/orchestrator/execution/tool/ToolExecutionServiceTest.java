@@ -5,6 +5,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 import com.aidevos.orchestrator.execution.FailureClass;
 import com.aidevos.orchestrator.execution.FailureClassifier;
@@ -123,7 +124,7 @@ class ToolExecutionServiceTest {
 		when(httpClient.send(any(HttpRequest.class), any()))
 			.thenThrow(new java.io.IOException("Connection refused"));
 		ToolExecutionRequest request = new ToolExecutionRequest(DeterministicTool.HTTP_HEALTH,
-			List.of("http://localhost:8080/health"), null, Duration.ofSeconds(5), null);
+			List.of("http://localhost:8080/health"), null, Duration.ofSeconds(5), null, null);
 
 		ToolExecutionResult result = service.execute(request);
 
@@ -364,6 +365,61 @@ class ToolExecutionServiceTest {
 
 		assertFalse(result.success());
 		assertEquals(FailureClass.PERMISSION_DENIED, result.failureClass());
+		verify(commandExecutor, never()).execute(any(CommandOptions.class));
+	}
+
+	// ==================== STRUCTURED-CODE-CHANGE-EXECUTOR-V1：patch.apply ====================
+
+	@Test
+	void patchApplyAppliesProposalAndReportsDiff() throws Exception {
+		java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("patch-test");
+		java.nio.file.Files.createDirectories(dir.resolve("src"));
+		java.nio.file.Files.writeString(dir.resolve("src/Hello.java"),
+			"class Hello { String m = \"Helo\"; }");
+		CommandResult diffResult = new CommandResult();
+		diffResult.setSuccess(true);
+		diffResult.setExitCode(0);
+		diffResult.setOutput("diff --git a/src/Hello.java b/src/Hello.java\n+  Hello");
+		when(commandExecutor.execute(any(CommandOptions.class))).thenReturn(diffResult);
+
+		ToolExecutionResult result = service.execute(ToolExecutionRequest.of(
+			DeterministicTool.PATCH, List.of("apply"), dir.toString(), null, Map.of(),
+			Map.of("proposal", "{\"summary\":\"fix\",\"changes\":[{\"operation\":\"replace_text\","
+				+ "\"path\":\"src/Hello.java\",\"oldText\":\"Helo\",\"newText\":\"Hello\"}]}")));
+
+		assertTrue(result.success(), result.error());
+		assertEquals("diff --git a/src/Hello.java b/src/Hello.java\n+  Hello", result.output());
+		assertTrue(java.nio.file.Files.readString(dir.resolve("src/Hello.java"))
+			.contains("\"Hello\""));
+		verify(commandExecutor).execute(any(CommandOptions.class));
+	}
+
+	@Test
+	void patchApplyFailsWhenProposalInputMissing() {
+		ToolExecutionResult result = service.execute(ToolExecutionRequest.of(
+			DeterministicTool.PATCH, List.of("apply"), "/tmp/workspace"));
+
+		assertFalse(result.success());
+		assertEquals(FailureClass.PATCH_APPLY_FAILED, result.failureClass());
+		assertTrue(result.error().contains("proposal"), result.error());
+		verify(commandExecutor, never()).execute(any(CommandOptions.class));
+	}
+
+	@Test
+	void patchApplyFailsWhenProposalInvalidWithoutTouchingWorkspace() throws Exception {
+		java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("patch-invalid");
+		java.nio.file.Files.writeString(dir.resolve("a.txt"), "alpha");
+
+		ToolExecutionResult result = service.execute(ToolExecutionRequest.of(
+			DeterministicTool.PATCH, List.of("apply"), dir.toString(), null, Map.of(),
+			Map.of("proposal", "{\"summary\":\"s\",\"changes\":[{\"operation\":\"replace_text\","
+				+ "\"path\":\"a.txt\",\"oldText\":\"missing\",\"newText\":\"x\"}]}")));
+
+		assertFalse(result.success());
+		assertEquals(FailureClass.PATCH_APPLY_FAILED, result.failureClass());
+		assertTrue(result.error().contains("oldText not found"), result.error());
+		assertEquals("alpha", java.nio.file.Files.readString(dir.resolve("a.txt")),
+			"失败不得修改文件");
 		verify(commandExecutor, never()).execute(any(CommandOptions.class));
 	}
 }

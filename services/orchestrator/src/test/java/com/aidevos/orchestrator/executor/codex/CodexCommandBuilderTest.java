@@ -188,6 +188,23 @@ class CodexCommandBuilderTest {
 		assertTrue(prompt.contains("empty evidenceRefs array is valid"));
 	}
 
+	@Test
+	void shouldUseProposalOutputSchemaForProposalModeSteps() {
+		// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：outputSchema=code-change-proposal → proposal schema。
+		CodexProperties properties = properties("codex", CodexApprovalPolicy.NEVER);
+		CodexCommandBuilder builder = new CodexCommandBuilder(properties,
+			prompt("Produce a proposal"), schemaProvider("/tmp/schema.json", "/tmp/analysis-schema.json"));
+
+		ExecutionContext context = new ExecutionContext();
+		context.setDescription("Produce a proposal");
+		context.getParameters().put("model", "gpt-5.4");
+		context.getParameters().put("outputSchema", "code-change-proposal");
+		List<String> command = builder.build(context, "/workspace/project", CodexSandbox.READ_ONLY);
+
+		assertEquals("/tmp/proposal-schema.json",
+			command.get(command.indexOf("--output-schema") + 1));
+	}
+
 	private CodexProperties properties(String executable, CodexApprovalPolicy policy) {
 		CodexProperties properties = new CodexProperties();
 		properties.setExecutable(executable);
@@ -210,6 +227,7 @@ class CodexCommandBuilderTest {
 		CodexOutputSchemaProvider provider = mock(CodexOutputSchemaProvider.class);
 		when(provider.path()).thenReturn(path);
 		when(provider.path(true)).thenReturn(analysisPath);
+		when(provider.proposalPath()).thenReturn("/tmp/proposal-schema.json");
 		return provider;
 	}
 }

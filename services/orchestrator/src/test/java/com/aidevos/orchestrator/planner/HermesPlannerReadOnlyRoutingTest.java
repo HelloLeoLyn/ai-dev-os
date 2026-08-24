@@ -69,10 +69,16 @@ class HermesPlannerReadOnlyRoutingTest {
 		PlanDraft draft = planner.plan(request);
 		PlanStep step = aiStep(draft);
 
-		assertTrue(step.requiresWorkspaceChange(), "READ_WRITE AI step 要求 workspace change");
-		assertEquals("workspace-write", step.parameters().get("sandbox"));
-		assertEquals("git-diff", step.expectedArtifacts().getFirst().type());
-		assertEquals("changes.patch", step.expectedArtifacts().getFirst().name());
+		// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：README_WRITE AI_STEP 只产 Proposal，写入由 patch.apply 承担。
+		assertFalse(step.requiresWorkspaceChange(), "READ_WRITE AI step 不再要求 workspace change");
+		assertEquals("read-only", step.parameters().get("sandbox"));
+		assertEquals("code-change-proposal", step.parameters().get("outputSchema"));
+		assertEquals("code-change-proposal", step.expectedArtifacts().getFirst().type());
+		assertEquals("code-change-proposal.json", step.expectedArtifacts().getFirst().name());
+		assertTrue(draft.steps().stream().anyMatch(s ->
+			s.executionType() == StepExecutionType.TOOL_STEP
+				&& "patch".equals(s.toolName()) && s.requiresWorkspaceChange()),
+			"patch.apply TOOL_STEP 必须存在并承担 requiresWorkspaceChange");
 	}
 
 	/** 3. 无 executionMode 元数据 → 默认只读语义（与 READ_ONLY 分支一致，fail-safe） */

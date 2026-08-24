@@ -13,6 +13,7 @@ public class CodexOutputSchemaProvider {
 
 	private Path schemaPath;
 	private Path analysisSchemaPath;
+	private Path proposalSchemaPath;
 
 	@PostConstruct
 	void initialize() throws IOException {
@@ -383,6 +384,55 @@ public class CodexOutputSchemaProvider {
 			    }
 			  }
 			""");
+		initializeProposalSchema();
+	}
+
+	/**
+	 * STRUCTURED-CODE-CHANGE-EXECUTOR-V1：CodeChangeProposal 输出 Schema。
+	 * 模型只输出结构化修改建议，不调用任何写工具。DeepSeek 兼容约束：
+	 * 无 $ref/$defs，enum 节点显式声明 type（沿用 a83684c/153f72f 教训）。
+	 */
+	private void initializeProposalSchema() throws IOException {
+		proposalSchemaPath = Files.createTempFile("ai-dev-os-code-change-proposal-", ".json");
+		Files.writeString(proposalSchemaPath, """
+			{
+			  "type": "object",
+			  "additionalProperties": false,
+			  "required": ["summary", "changes"],
+			  "properties": {
+			    "summary": {
+			      "type": "string"
+			    },
+			    "changes": {
+			      "type": "array",
+			      "minItems": 1,
+			      "items": {
+			        "type": "object",
+			        "additionalProperties": false,
+			        "required": ["operation", "path", "oldText", "newText"],
+			        "properties": {
+			          "operation": {
+			            "type": "string",
+			            "enum": ["replace_text", "create_file"]
+			          },
+			          "path": {
+			            "type": "string",
+			            "description": "Workspace-relative file path; never absolute, never '..'"
+			          },
+			          "oldText": {
+			            "type": "string",
+			            "description": "replace_text: exact unique text to replace. create_file: empty string"
+			          },
+			          "newText": {
+			            "type": "string",
+			            "description": "UTF-8 text to write (empty string allowed)"
+			          }
+			        }
+			      }
+			    }
+			  }
+			}
+			""");
 	}
 
 	public String path() {
@@ -396,11 +446,24 @@ public class CodexOutputSchemaProvider {
 		return (projectAnalysis ? analysisSchemaPath : schemaPath).toString();
 	}
 
+	/** STRUCTURED-CODE-CHANGE-EXECUTOR-V1：CodeChangeProposal 输出 Schema 路径。 */
+	public String proposalPath() {
+		if (proposalSchemaPath == null) {
+			throw new IllegalStateException("Codex proposal schema is not initialized");
+		}
+		return proposalSchemaPath.toString();
+	}
+
 	@PreDestroy
 	void cleanup() throws IOException {
 		if (schemaPath != null) {
 			Files.deleteIfExists(schemaPath);
 		}
-		if (analysisSchemaPath != null) Files.deleteIfExists(analysisSchemaPath);
+		if (analysisSchemaPath != null) {
+			Files.deleteIfExists(analysisSchemaPath);
+		}
+		if (proposalSchemaPath != null) {
+			Files.deleteIfExists(proposalSchemaPath);
+		}
 	}
 }

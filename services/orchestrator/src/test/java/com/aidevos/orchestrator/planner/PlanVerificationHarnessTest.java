@@ -56,18 +56,18 @@ class PlanVerificationHarnessTest {
 				ExecutionMode.READ_ONLY, "/workspace",
 				true, null,
 				List.of("TOOL_STEP", "TOOL_STEP", "AI_STEP", "SYSTEM_STEP")),
-			// D. READ_WRITE mixed（search→read→AI change→compile→diff-check）
+			// D. READ_WRITE mixed（search→read→AI Proposal→patch.apply→compile→diff-check）
 			Arguments.of("D. READ_WRITE mixed",
 				"搜索 ToolExecutionService，读取相关文件，修复错误提示，然后编译和 git diff --check",
 				ExecutionMode.READ_WRITE, "/workspace",
 				true, null,
 				List.of("TOOL_STEP", "TOOL_STEP", "AI_STEP", "TOOL_STEP", "TOOL_STEP",
-					"SYSTEM_STEP")),
-			// E. pure READ_WRITE AI change
+					"TOOL_STEP", "SYSTEM_STEP")),
+			// E. pure READ_WRITE AI change（AI Proposal → patch.apply → bookkeeping）
 			Arguments.of("E. pure READ_WRITE AI change",
 				"修复 UserService 的导入错误", ExecutionMode.READ_WRITE, "/workspace",
 				true, null,
-				List.of("AI_STEP", "SYSTEM_STEP")),
+				List.of("AI_STEP", "TOOL_STEP", "SYSTEM_STEP")),
 			// F. existence check（纯 TOOL，无 AI）
 			Arguments.of("F. existence check",
 				"检查 README.md 是否存在", ExecutionMode.READ_ONLY, "/workspace",
@@ -167,10 +167,20 @@ class PlanVerificationHarnessTest {
 		PlanStep ai = result.draft().steps().stream()
 			.filter(s -> s.executionType() == StepExecutionType.AI_STEP)
 			.findFirst().orElseThrow();
-		List<String> preAiIds = result.draft().steps().stream()
-			.filter(s -> s.executionType() == StepExecutionType.TOOL_STEP)
-			.filter(s -> !s.expectedArtifacts().isEmpty())
-			.map(PlanStep::id).toList();
+		// STRUCTURED-CODE-CHANGE-EXECUTOR-V1：PRE_AI 只统计第一个 AI_STEP 之前的 TOOL_STEP
+		// （AI 之后的 patch.apply 自带 expectedArtifacts，不是 PRE_AI producer）。
+		List<String> preAiIds = new java.util.ArrayList<>();
+		boolean seenAi = false;
+		for (com.aidevos.orchestrator.plan.PlanStep step : result.draft().steps()) {
+			if (step.executionType() == StepExecutionType.AI_STEP) {
+				seenAi = true;
+				continue;
+			}
+			if (!seenAi && step.executionType() == StepExecutionType.TOOL_STEP
+					&& !step.expectedArtifacts().isEmpty()) {
+				preAiIds.add(step.id());
+			}
+		}
 		List<String> fromSteps = ai.inputArtifacts().stream()
 			.map(ArtifactReference::fromStepId).toList();
 		assertTrue(fromSteps.containsAll(preAiIds),
@@ -213,7 +223,7 @@ class PlanVerificationHarnessTest {
 		assertEquals("codex-result", ai.expectedArtifacts().getFirst().type());
 	}
 
-	/** 6e. READ_WRITE AI change → coder（不切 analyst）。 */
+	/** 6e. READ_WRITE AI change → coder（不切 analyst）；写入由 patch.apply 承担。 */
 	@Test
 	void readWriteAiChangeAssignsCoder() {
 		PlanVerificationHarness.VerificationResult result =
@@ -225,7 +235,12 @@ class PlanVerificationHarnessTest {
 			.findFirst().orElseThrow();
 		assertEquals("coder", ai.assignment().agentName(),
 			"READ_WRITE AI_CHANGE 必须分配 coder");
-		assertTrue(ai.requiresWorkspaceChange(), "READ_WRITE AI_CHANGE 要求 workspace change");
+		assertFalse(ai.requiresWorkspaceChange(),
+			"STRUCTURED-CODE-CHANGE-EXECUTOR-V1：AI_STEP 不再要求 workspace change");
+		assertTrue(result.draft().steps().stream().anyMatch(s ->
+				s.executionType() == StepExecutionType.TOOL_STEP
+					&& "patch".equals(s.toolName()) && s.requiresWorkspaceChange()),
+			"patch.apply TOOL_STEP 必须承担 requiresWorkspaceChange");
 	}
 
 	/** 7. 环境无合格 analyst（只有 workspace-write coder）→ planner fail-closed：PROJECT_ANALYSIS_AGENT_REQUIRED。
