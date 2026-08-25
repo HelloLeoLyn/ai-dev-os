@@ -25,8 +25,9 @@ curl -s http://localhost:8080/api/tasks/<taskId>/graph
 - READ_WRITE 任务：真实 Provider 401 未修复前（P0-1），真实 E2E 不可达；
   集成测试（fake provider）为 VERIFIED_TARGETED。
 - Delivery 自动推进 → Task SUCCESS：未运行时验收（P0-3）。
-- PostgreSQL 模式：PostgresModeApplicationStartupTest 通过；human_approvals
-  表缺失（P0-2）。
+- PostgreSQL 模式：PostgresModeApplicationStartupTest 通过；HUMAN_GATE/QualityGate
+  审批记录由 repository_documents 承载（无需专用表），真实 JDBC 读写与重启持久化
+  已 targeted 验证（PostgresRepositoryIntegrationTest）。
 
 ## 禁止
 

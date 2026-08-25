@@ -8,7 +8,7 @@
 | Task 卡 RUNNING | Delivery-bound 等待 Delivery / 真实 Provider 失败 | 查 ExecutionRecord errorCode；走 Recovery（RETRY/CANCEL） |
 | PlanRun FAILED + blocker UNKNOWN | 记录薄（CLOSED-LOOP-R4 已知问题） | 改善记录完整性为后续任务；当前按恢复动作处理 |
 | 非法 Timeline 组合（Approval 未完成但 Workspace 完成） | 已知状态一致性缺口（P0-4） | 待 WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1 |
-| Postgres 模式 HUMAN_GATE 写入失败 | human_approvals 表缺失（P0-2） | 待 migration 任务建表；本阶段不建表 |
+| Postgres 模式 HUMAN_GATE/QualityGate 写入未验证 | 运行实例为 in-memory profile（P0-2） | 用户提交重启后做运行时验收 |
 
 ## 一般流程
 

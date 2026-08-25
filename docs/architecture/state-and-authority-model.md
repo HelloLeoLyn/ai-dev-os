@@ -31,8 +31,11 @@
 ### P0
 1. **StructuredGeneration 真实 Provider 401**：DEEPSEEK_API_KEY 存在但仍 401；
    HTTP 轨从未真实成功。状态：BLOCKED。
-2. **PostgreSQL 缺 human_approvals 表**：真实 HUMAN_GATE/QualityGate 写入未验证
-   （数据库表由后续 migration 任务处理）。状态：IMPLEMENTED_NOT_RUNTIME_VERIFIED。
+2. **PostgreSQL 模式 HUMAN_GATE/QualityGate 真实写入未运行时验证**：审批记录由
+   `repository_documents`（V1 migration）承载（PostgresHumanApprovalRepository 走
+   PostgresDocumentStore，upsert 幂等，无需专用表）；真实 JDBC 读写、重启持久化已
+   targeted 验证（PostgresRepositoryIntegrationTest.humanApprovalCrudThroughDocumentStore），
+   运行实例（in-memory profile）未验证。状态：IMPLEMENTED_NOT_RUNTIME_VERIFIED。
 3. **DeliveryPipeline 自动推进 → Task SUCCESS** 未做真实运行时验收。状态：
    IMPLEMENTED_NOT_RUNTIME_VERIFIED。
 4. **Workflow Timeline 状态组合缺口**：出现 Planning=COMPLETED /

@@ -32,5 +32,6 @@
 
 ## 4. 已知缺口（如实记录）
 
-- PostgreSQL 无 human_approvals 表（真实 HUMAN_GATE/QualityGate 写入未验证，
-  P0-2）；表结构清理由后续 migration 任务处理，本任务未改数据库。
+- PostgreSQL 模式 HUMAN_GATE/QualityGate 真实写入未运行时验证（P0-2）：审批记录
+  由 repository_documents 文档存储承载（无需专用表；upsert 幂等），真实 JDBC 链路
+  已 targeted 验证；运行实例（in-memory profile）验收待用户提交重启后执行。

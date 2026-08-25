@@ -30,6 +30,9 @@ import com.aidevos.orchestrator.project.ProjectStatus;
 import com.aidevos.orchestrator.repair.FailureContext;
 import com.aidevos.orchestrator.repair.RepairStatus;
 import com.aidevos.orchestrator.repair.RepairTask;
+import com.aidevos.orchestrator.human.HumanApproval;
+import com.aidevos.orchestrator.human.HumanApprovalRepository;
+import com.aidevos.orchestrator.human.HumanApprovalStatus;
 import com.aidevos.orchestrator.taskcenter.TaskRecord;
 import com.aidevos.orchestrator.taskcenter.TaskStatus;
 import com.aidevos.orchestrator.taskcenter.ExecutionMode;
@@ -533,5 +536,48 @@ class PostgresRepositoryIntegrationTest {
 			loaded.getStatus());
 		assertEquals("origin", loaded.getRemote());
 		assertEquals(1, remotes.list().size());
+	}
+
+	@Test
+	void humanApprovalCrudThroughDocumentStore() {
+		HumanApprovalRepository repository = new PostgresHumanApprovalRepository(
+			new PostgresDocumentStore(dataSource, mapper));
+		jdbc.update("DELETE FROM repository_documents WHERE repository_type='human-approval'");
+
+		// create + find (PENDING)
+		HumanApproval pending = new HumanApproval("gate-1", "task-1", "session-1", "team-1",
+			"step-1", HumanApprovalStatus.PENDING, "plan-scheduler", null, null,
+			Instant.now(), null);
+		repository.save(pending);
+		assertEquals(HumanApprovalStatus.PENDING, repository.get("gate-1").getStatus());
+		assertEquals("step-1", repository.get("gate-1").getNodeId());
+
+		// approve → save → reload（upsert 幂等，不产生第二行）
+		HumanApproval approved = repository.get("gate-1");
+		approved.approve("reviewer", "accepted");
+		repository.save(approved);
+		repository.save(approved); // 重复 save 必须幂等（ON CONFLICT DO UPDATE）
+		HumanApproval reloaded = repository.get("gate-1");
+		assertEquals(HumanApprovalStatus.APPROVED, reloaded.getStatus());
+		assertEquals("reviewer", reloaded.getReviewer());
+		assertEquals("accepted", reloaded.getComment());
+
+		// 重启语义：同一 DataSource 上的全新 store/repository 实例重读
+		HumanApprovalRepository restarted = new PostgresHumanApprovalRepository(
+			new PostgresDocumentStore(dataSource, new ObjectMapper()));
+		HumanApproval afterRestart = restarted.get("gate-1");
+		assertEquals(HumanApprovalStatus.APPROVED, afterRestart.getStatus());
+		assertEquals("task-1", afterRestart.getTaskId());
+		assertEquals(1, restarted.listByTask("task-1").size());
+
+		// reject 已 APPROVED 记录 → 状态被调用方守卫（HumanApproval 无守卫，由
+		// QualityGateService/PlanScheduler 的 PENDING 检查承担 fail-closed）；
+		// 此处验证存储层覆盖语义：reject 后保存为新状态。
+		HumanApproval rejected = restarted.get("gate-1");
+		rejected.reject("reviewer", "rejected");
+		restarted.save(rejected);
+		assertEquals(HumanApprovalStatus.REJECTED, restarted.get("gate-1").getStatus());
+		assertEquals(1, restarted.list().stream()
+			.filter(a -> a.getApprovalId().equals("gate-1")).count());
 	}
 }

@@ -29,4 +29,4 @@ Validation → Quality Gate → Commit → Remote Push → Pull Request → CI
 
 - 域服务与集成测试：VERIFIED_TARGETED（Change/Commit/PR/CI/CiRepair/Feedback 测试）。
 - Delivery 自动推进 → Task SUCCESS 运行时验收：IMPLEMENTED_NOT_RUNTIME_VERIFIED（P0-3）。
-- PostgreSQL human_approvals 表缺失：QualityGate/HUMAN_GATE 真实写入未验证（P0-2）。
+- PostgreSQL 模式 QualityGate/HUMAN_GATE 真实写入未运行时验证（P0-2）；审批记录由 repository_documents 承载，JDBC 链路已 targeted 验证。
