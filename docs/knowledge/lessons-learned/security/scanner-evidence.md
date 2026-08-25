@@ -87,7 +87,7 @@ Lesson Learned: Secret safety 是端到端数据流属性。
 Engineering Rule: 完整 secret 不得离开受控 parser/redactor boundary。
 Automated Guard: security parser/redactor tests 和真实 E2E。
 Evidence: `deeb1fb`; `SecurityFindingParserTest.java`; `RealSecurityScannerEndToEndTest.java`.
-Related: [Security Rules](../../engineering-rules/security-rules.md).
+Related: [实施红线](../../../development/implementation-rules.md)。
 Next Improvement: 对 frontend fixtures 执行同一 canary scan。
 
 ## LESSON-SEC-006 Finding 必须有 stable fingerprint

@@ -112,7 +112,7 @@ Lesson 可按风险和验证程度建议提升为：
 
 ## Roadmap relationship
 
-仓库已有 [Knowledge Capture / Lessons Review V1](../roadmap/README.md#knowledge-capture--lessons-review-v1)，其安全边界是 Analyzer 只能产生 Candidate，管理员 Accept/Edit 后才能写入正式 Knowledge Base。
+仓库已有 Knowledge Capture / Lessons Review V1（历史路线图计划，已归档清理），其安全边界是 Analyzer 只能产生 Candidate，管理员 Accept/Edit 后才能写入正式 Knowledge Base。
 
 KNOWLEDGE-001 是该路线的 Foundation，不创建重复 Backlog 或 Roadmap 项。后续建议：
 

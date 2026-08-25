@@ -15,5 +15,5 @@ Lesson Learned: probe 结果只描述执行它的 runtime。
 Engineering Rule: 必须区分 agent sandbox、host runtime 与 production runtime；不得为 sandbox 限制错误修改生产代码。
 Automated Guard: None；当前依赖诊断纪律。
 Evidence: CONFIRMED runtime evidence；`NetworkProbeService.java`; `OpenClawWebSocketClient.java`.
-Related: [Execution Rules](../../engineering-rules/execution-rules.md).
+Related: [实施红线](../../../development/implementation-rules.md)。
 Next Improvement: probe 输出增加 runtime identity。

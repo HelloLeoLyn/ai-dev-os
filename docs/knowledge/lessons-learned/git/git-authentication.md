@@ -15,7 +15,7 @@ Lesson Learned: 自动化运行需要非交互、可撤销且不入库的认证�
 Engineering Rule: 长期 automated project 优先使用 project-scoped SSH identity。
 Automated Guard: None.
 Evidence: HISTORICAL；仓库未实现 credential provisioning。
-Related: [Git Rules](../../engineering-rules/git-rules.md).
+Related: [实施红线](../../../development/implementation-rules.md)。
 Next Improvement: 编写不读取 private key 的 remote readiness probe。
 
 ## LESSON-GIT-002 不同项目可使用独立 SSH Identity

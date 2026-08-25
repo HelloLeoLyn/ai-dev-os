@@ -15,7 +15,7 @@ Lesson Learned: 可用性故障和产品缺陷需要不同处置。
 Engineering Rule: Browser check 必须保存结构化 failure type。
 Automated Guard: `BrowserValidationProviderTest`, `BrowserTestExecutorTest`.
 Evidence: `d39c99d`; `BrowserValidationProvider.java`.
-Related: [Validation Rules](../../engineering-rules/validation-rules.md).
+Related: [实施红线](../../../development/implementation-rules.md)。
 Next Improvement: UI 按 failure type 提供诊断入口。
 
 ## LESSON-BRW-002 Browser Evidence 必须是真实 Artifact

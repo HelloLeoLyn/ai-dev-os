@@ -15,7 +15,7 @@ Lesson Learned: 服务连通性和请求路由是两个独立事实。
 Engineering Rule: Loopback 与平台本地端口始终 DIRECT。
 Automated Guard: `ProxyEnvironmentService`、`NetworkAwareHttpClientFactory` 和 network probe 测试。
 Evidence: `dca098e`; `services/orchestrator/src/main/java/com/aidevos/orchestrator/network/`; `ProxyEnvironmentServiceTest.java`.
-Related: [Network Rules](../../engineering-rules/network-rules.md).
+Related: [实施红线](../../../development/implementation-rules.md)。
 Next Improvement: 将更多本地 capability 纳入统一 probe。
 
 ## LESSON-NET-002 DIRECT 必须清除继承代理
@@ -51,7 +51,7 @@ Lesson Learned: 不完整的发现结果不能用猜测补齐。
 Engineering Rule: 失败返回 `AUTO_WINDOWS_HOST_RESOLUTION_FAILED`；不得选择第二条路由、历史 host 或硬编码私网地址。
 Automated Guard: `WindowsHostResolverTest.neverFallsBackToSecondaryDefaultRoute`。
 Evidence: `dca098e`; `WindowsHostResolver.java`; `WindowsHostResolverTest.java`.
-Related: [Network Rules](../../engineering-rules/network-rules.md).
+Related: [实施红线](../../../development/implementation-rules.md)。
 Next Improvement: 单独规划 Windows Host Discovery V2。
 
 ## LESSON-NET-004 apt 等待不能直接归因于 Ubuntu 官方源

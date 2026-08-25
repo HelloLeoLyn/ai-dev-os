@@ -33,5 +33,5 @@ Lesson Learned: 安全工具的供应链也属于安全边界。
 Engineering Rule: scanner 安装不得污染 system Python，且不得自动 sudo 安装。
 Automated Guard: None；availability detection 只检测，不负责安装。
 Evidence: `6b6f783`; `SecurityScannerAvailability.java`.
-Related: [Security Rules](../../engineering-rules/security-rules.md).
+Related: [实施红线](../../../development/implementation-rules.md)。
 Next Improvement: 为 scanner binary provenance 增加可选验证。

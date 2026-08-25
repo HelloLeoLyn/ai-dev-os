@@ -59,7 +59,7 @@ Next Improvement:
 | Git | [认证与 identity](lessons-learned/git/git-authentication.md) |
 | Tooling | [Python 与安全工具安装](lessons-learned/tooling/python-security-tools.md) |
 
-Engineering Rules：[Network](engineering-rules/network-rules.md) · [Security](engineering-rules/security-rules.md) · [Validation](engineering-rules/validation-rules.md) · [Execution](engineering-rules/execution-rules.md) · [Git](engineering-rules/git-rules.md)
+Engineering Rules（旧版已清理）：当前权威实施红线见 [docs/development/implementation-rules.md](../development/implementation-rules.md)
 
 ## Automated Guard 映射
 

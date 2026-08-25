@@ -55,7 +55,7 @@ docker compose down          # external 数据卷保持独立存在
 ```
 
 禁止使用 `docker compose down -v` 作为日常停止方式。正式数据的备份、恢复和
-升级流程见 [运行数据生命周期](../operation/data-lifecycle.md)。
+升级流程遵循 git 版本历史与发布记录；数据生命周期经验见 [docs/knowledge/engineering-lessons.md](../knowledge/engineering-lessons.md)。
 
 ## 3. 生产环境变量
 
@@ -91,7 +91,7 @@ psql "$POSTGRES_URL" -f services/orchestrator/src/main/resources/db/migration/V1
 
 正式备份和恢复使用 `services/orchestrator/scripts/database/` 下的管理员脚本。
 脚本生成 metadata 和 checksum，并在覆盖恢复前强制制作 safety backup。完整流程见
-[运行数据生命周期](../operation/data-lifecycle.md)。
+[数据生命周期经验](../knowledge/engineering-lessons.md)。
 
 ## 6. 健康检查
 

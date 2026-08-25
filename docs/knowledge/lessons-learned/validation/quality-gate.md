@@ -15,7 +15,7 @@ Lesson Learned: 安全控制必须位于权威执行边界。
 Engineering Rule: 无当前 Gate PASS，不允许 automated task-scoped Git write。
 Automated Guard: `QualityGateGitEnforcementTest`.
 Evidence: `8b2600c`; corresponding service classes.
-Related: [Git Rules](../../engineering-rules/git-rules.md).
+Related: [实施红线](../../../development/implementation-rules.md)。
 Next Improvement: 对所有新增 Git write entry 建 contract test。
 
 ## LESSON-QGT-002 Gate PASS 不提升 ExecutionMode
