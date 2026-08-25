@@ -13,7 +13,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * Creates and completes execution traces for graph nodes and tool calls. The
- * data sources are the ExecutionGraphExecutor (node traces) and the MCP tool
+ * data sources are the canonical ExecutionEngine traces and the MCP tool
  * router (tool traces); every transition is audited.
  */
 @Service

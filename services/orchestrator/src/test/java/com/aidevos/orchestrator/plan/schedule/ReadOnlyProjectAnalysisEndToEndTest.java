@@ -134,8 +134,7 @@ class ReadOnlyProjectAnalysisEndToEndTest {
 				new ReplanRequestService(new ReplanRequestStore(), new FailureClassifier()),
 				runs, java.time.Clock.systemUTC(), audit);
 			scheduler.startMonitor();
-			TaskCenterService tasks = new TaskCenterService(planners, approvals, runs, null, audit,
-				new InMemoryTaskRepository(), scheduler);
+			TaskCenterService tasks = new TaskCenterService(planners, approvals, runs, audit, new InMemoryTaskRepository(), scheduler);
 
 			TaskRecord task = tasks.createTask(new CreateTaskRequest("Analyze fixture",
 				"Read the fixture", "Analyze modules and technology evidence", "hermes",

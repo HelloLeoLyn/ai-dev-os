@@ -11,6 +11,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.aidevos.orchestrator.execution.ExecutionEngine;
+import com.aidevos.orchestrator.execution.ExecutionRecordManager;
+import com.aidevos.orchestrator.execution.InMemoryExecutionAttemptRepository;
+import com.aidevos.orchestrator.agent.AgentResolver;
 import com.aidevos.orchestrator.execution.ExecutionRecordRepository;
 import com.aidevos.orchestrator.execution.InMemoryExecutionRecordRepository;
 import com.aidevos.orchestrator.execution.FailureClass;
@@ -30,6 +34,7 @@ import com.aidevos.orchestrator.executor.command.CommandExecutor;
 import com.aidevos.orchestrator.executor.command.CommandOptions;
 import com.aidevos.orchestrator.executor.command.CommandResult;
 import com.aidevos.orchestrator.approval.ApprovalStatus;
+import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.human.HumanApproval;
 import com.aidevos.orchestrator.human.HumanApprovalRepository;
 import com.aidevos.orchestrator.human.HumanApprovalStatus;
@@ -110,6 +115,23 @@ class PlanSchedulerTest {
 		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
 			replanRequestService,
 			Clock.fixed(NOW, ZoneOffset.UTC));
+	}
+
+	private ExecutionEngine wiredEngine;
+
+	/** PHASE-1A-CLOSURE：把工具服务接进真实 ExecutionEngine（记录唯一写入者），
+	 * 再挂到 scheduler。 */
+	private void wireTool(ToolExecutionService toolService) {
+		wireTool(toolService, new InMemoryExecutionRecordRepository());
+	}
+
+	private void wireTool(ToolExecutionService toolService,
+			InMemoryExecutionRecordRepository records) {
+		wiredEngine = new ExecutionEngine(mock(AgentResolver.class),
+			new ExecutionRecordManager(records, AuditService.noop()), AuditService.noop(),
+			new InMemoryExecutionAttemptRepository(), null, null);
+		wiredEngine.setToolExecutionService(toolService);
+		scheduler.setExecutionEngine(wiredEngine);
 	}
 
 	@Test
@@ -433,9 +455,8 @@ class PlanSchedulerTest {
 	@Test
 	void toolStepRunsDeterministicallyWithoutJob() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		ExecutionRecordRepository recordRepository = mock(ExecutionRecordRepository.class);
-		scheduler.setToolExecutionService(toolService);
-		scheduler.setExecutionRecordRepository(recordRepository);
+		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
+		wireTool(toolService, records);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, true, 0, "On branch main", null, 5, null));
 		PlanStep toolStep = step("tool", false).withExecutionType(StepExecutionType.TOOL_STEP);
@@ -448,22 +469,20 @@ class PlanSchedulerTest {
 		assertEquals(StepRunStatus.SUCCESS, run.getSteps().getFirst().getStatus());
 		assertEquals(0, submissions.size());
 		verify(toolService, times(1)).execute(any());
-		org.mockito.ArgumentCaptor<ExecutionRecord> captor =
-			org.mockito.ArgumentCaptor.forClass(ExecutionRecord.class);
-		verify(recordRepository).save(captor.capture());
-		assertEquals("deterministic", captor.getValue().getExecutorName());
-		assertEquals("TOOL_STEP", captor.getValue().getExecutionType());
-		assertEquals("FAST", captor.getValue().getValidationProfile());
-		assertEquals("SUCCESS", captor.getValue().getStatus());
+		ExecutionRecord record = records.getAll().getFirst();
+		assertEquals("deterministic", record.getExecutorName());
+		assertEquals("TOOL_STEP", record.getExecutionType());
+		assertEquals("FAST", record.getValidationProfile());
+		assertEquals("SUCCESS", record.getStatus());
 	}
 
 	@Test
 	void systemStepExecutesViaSystemServiceWithoutAiOrToolCalls() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
 		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		scheduler.setSystemStepService(
-			new SystemStepService(List.of(new RunBookkeepingExecutor(records))));
+			new SystemStepService(List.of(new RunBookkeepingExecutor(mock(AuditService.class)))));
 		PlanStep systemStep = new PlanStep("system", "Record run bookkeeping",
 			"Persist a deterministic bookkeeping record", StepStatus.PLANNED,
 			new AgentAssignment("coder", List.of("coding", "git"), List.of()),
@@ -480,18 +499,15 @@ class PlanSchedulerTest {
 		assertEquals(0, submissions.size());
 		verify(jobService, never()).submit(any(), any());
 		verify(toolService, never()).execute(any());
-		ExecutionRecord record = records.getAll().getFirst();
-		assertEquals("system", record.getExecutorName());
-		assertEquals("SYSTEM_STEP", record.getExecutionType());
-		assertEquals("bookkeeping", record.getOperation());
-		assertEquals("SUCCESS", record.getStatus());
+		// PHASE-1A：SYSTEM_STEP 不再写业务 ExecutionRecord（唯一写者是 ExecutionEngine）
+		assertEquals(0, records.getAll().size());
 	}
 
 	@Test
 	void illegalSystemStepFailsClosed() {
 		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
 		scheduler.setSystemStepService(
-			new SystemStepService(List.of(new RunBookkeepingExecutor(records))));
+			new SystemStepService(List.of(new RunBookkeepingExecutor(mock(AuditService.class)))));
 		PlanStep systemStep = new PlanStep("system", "Record run bookkeeping",
 			"Persist a deterministic bookkeeping record", StepStatus.PLANNED,
 			new AgentAssignment("coder", List.of("coding", "git"), List.of()),
@@ -513,7 +529,7 @@ class PlanSchedulerTest {
 	@Test
 	void toolStepL1FailureIsNotRetriedAtToolLayer() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "fatal: something failed", 3,
 			FailureClass.EXECUTOR_FAILED));
@@ -532,7 +548,7 @@ class PlanSchedulerTest {
 	@Test
 	void toolStepL3CredentialFailureDoesNotRetryOrInvokeAi() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "authentication failed", 3,
 			FailureClass.CREDENTIAL_MISSING));
@@ -552,7 +568,7 @@ class PlanSchedulerTest {
 	@Test
 	void toolStepTransientFailureRetriesUpToBudget() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "connection refused", 3,
 			FailureClass.NETWORK_ERROR));
@@ -578,10 +594,10 @@ class PlanSchedulerTest {
 		commandResult.setOutput("EXECUTION_EFFICIENCY_OK");
 		CommandExecutor commandExecutor = mock(CommandExecutor.class);
 		when(commandExecutor.execute(any(CommandOptions.class))).thenReturn(commandResult);
-		ExecutionRecordRepository recordRepository = mock(ExecutionRecordRepository.class);
-		scheduler.setToolExecutionService(new ToolExecutionService(commandExecutor,
-			new com.aidevos.orchestrator.execution.FailureClassifier(), mock(HttpClient.class)));
-		scheduler.setExecutionRecordRepository(recordRepository);
+		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
+		wireTool(new ToolExecutionService(commandExecutor,
+			new com.aidevos.orchestrator.execution.FailureClassifier(), mock(HttpClient.class)),
+			records);
 		PlanStep shellStep = new PlanStep("shell", "Smoke", "Echo marker", StepStatus.PLANNED,
 			new AgentAssignment("deterministic", List.of(), List.of()),
 			"shell", null, Map.of("command", "echo EXECUTION_EFFICIENCY_OK"), List.of(),
@@ -601,10 +617,7 @@ class PlanSchedulerTest {
 		verify(commandExecutor, times(1)).execute(commandCaptor.capture());
 		assertEquals(List.of("sh", "-c", "echo EXECUTION_EFFICIENCY_OK"),
 			commandCaptor.getValue().getCommand());
-		org.mockito.ArgumentCaptor<ExecutionRecord> recordCaptor =
-			org.mockito.ArgumentCaptor.forClass(ExecutionRecord.class);
-		verify(recordRepository).save(recordCaptor.capture());
-		ExecutionRecord record = recordCaptor.getValue();
+		ExecutionRecord record = records.getAll().getFirst();
 		assertEquals("deterministic", record.getExecutorName());
 		assertEquals("TOOL_STEP", record.getExecutionType());
 		assertEquals("FAST", record.getValidationProfile());
@@ -791,7 +804,7 @@ class PlanSchedulerTest {
 	@Test
 	void toolRetryLimitStopsExecutionWithoutInfiniteRetry() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "connection refused", 3,
 			FailureClass.NETWORK_ERROR));
@@ -862,7 +875,7 @@ class PlanSchedulerTest {
 	@Test
 	void l2FailureRoutesToHumanGate() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "merge conflict", 3,
 			FailureClass.GIT_CONFLICT));
@@ -880,7 +893,7 @@ class PlanSchedulerTest {
 	@Test
 	void l4FailureStopsImmediately() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.SHELL, false, 1, null, "state corruption detected", 3,
 			FailureClass.STATE_CORRUPTION));
@@ -905,7 +918,7 @@ class PlanSchedulerTest {
 			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
 		scheduler.setExecutionStateRepository(states);
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "connection refused", 3,
 			FailureClass.NETWORK_ERROR));
@@ -925,7 +938,7 @@ class PlanSchedulerTest {
 			approvalService, replanRequestService, runRepository,
 			Clock.fixed(NOW, ZoneOffset.UTC));
 		restarted.setExecutionStateRepository(states);
-		restarted.setToolExecutionService(toolService);
+		restarted.setExecutionEngine(wiredEngine);
 		restarted.reconcile();
 
 		assertEquals(PlanRunStatus.NEEDS_INTERVENTION, run.getStatus());
@@ -1058,7 +1071,7 @@ class PlanSchedulerTest {
 	@Test
 	void usageLimitDoesNotAutoRetryOrSwitchModel() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "usage limit exceeded", 3,
 			FailureClass.USAGE_LIMIT));
@@ -1107,7 +1120,7 @@ class PlanSchedulerTest {
 	@Test
 	void interventionRetryResumesSchedulerAndContinuesPlan() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "authentication failed", 3,
 			FailureClass.CREDENTIAL_MISSING)).thenReturn(new ToolExecutionResult(
@@ -1132,7 +1145,7 @@ class PlanSchedulerTest {
 	@Test
 	void interventionRetryKeepsAttemptBudgets() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "authentication failed", 3,
 			FailureClass.CREDENTIAL_MISSING)).thenReturn(new ToolExecutionResult(
@@ -1158,7 +1171,7 @@ class PlanSchedulerTest {
 	@Test
 	void interventionReplanFollowsReplanPath() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "authentication failed", 3,
 			FailureClass.CREDENTIAL_MISSING));
@@ -1194,7 +1207,7 @@ class PlanSchedulerTest {
 	@Test
 	void interventionAbortStopsSchedulerAndIsIdempotent() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.GIT, false, 1, null, "authentication failed", 3,
 			FailureClass.CREDENTIAL_MISSING));
@@ -1300,12 +1313,10 @@ class PlanSchedulerTest {
 	@Test
 	void explicitTargetedMavenTestWithoutTargetStillFailsClosed() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		ExecutionRecordRepository recordRepository = mock(ExecutionRecordRepository.class);
 		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
 		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
 			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
-		scheduler.setToolExecutionService(toolService);
-		scheduler.setExecutionRecordRepository(recordRepository);
+		wireTool(toolService);
 		PlanStep mavenTest = new PlanStep("test", "Run targeted tests",
 			"Run the targeted tests for the change", StepStatus.PLANNED,
 			new AgentAssignment("coder", List.of("coding", "git"), List.of()), Map.of(),
@@ -1343,9 +1354,8 @@ class PlanSchedulerTest {
 		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
 		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
 			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		scheduler.setExecutionWorkspaceService(workspaceService);
-		scheduler.setExecutionRecordRepository(new InMemoryExecutionRecordRepository());
 
 		Plan plan = planWithMetadata(
 			List.of(preAiToolStep("tool", "search-results", "search.results")),
@@ -1370,9 +1380,8 @@ class PlanSchedulerTest {
 		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
 		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
 			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		scheduler.setExecutionWorkspaceService(workspaceService);
-		scheduler.setExecutionRecordRepository(new InMemoryExecutionRecordRepository());
 
 		Plan plan = planWithMetadata(
 			List.of(preAiToolStep("tool", "search-results", "search.results")),
@@ -1400,9 +1409,8 @@ class PlanSchedulerTest {
 		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
 		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
 			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		scheduler.setExecutionWorkspaceService(workspaceService);
-		scheduler.setExecutionRecordRepository(new InMemoryExecutionRecordRepository());
 
 		Plan plan = planWithMetadata(
 			List.of(preAiToolStep("tool", "search-results", "search.results")),
@@ -1445,9 +1453,8 @@ class PlanSchedulerTest {
 		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
 		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
 			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		scheduler.setExecutionWorkspaceService(workspaceService);
-		scheduler.setExecutionRecordRepository(new InMemoryExecutionRecordRepository());
 
 		PlanStep search = preAiToolStep("step-1", "search-results", "search.results");
 		PlanStep patch = new PlanStep("step-2", "Apply code change proposal", "Apply",
@@ -1488,14 +1495,12 @@ class PlanSchedulerTest {
 		// V1 Final Gate：FAILED run 允许 RETRY；retry 只重跑失败的 Maven test step，
 		// 并从原 goal 提取 testClass 构造临时 PlanStep（不改原 plan、不重跑 SUCCESS AI step）
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		ExecutionRecordRepository recordRepository = mock(ExecutionRecordRepository.class);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.MAVEN, true, 0, "BUILD SUCCESS", null, 5, null));
 		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
 		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
 			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
-		scheduler.setToolExecutionService(toolService);
-		scheduler.setExecutionRecordRepository(recordRepository);
+		wireTool(toolService);
 
 		// Plan：step-1 AI（SUCCESS）、step-2 maven test（FAILED，toolArguments 无 testClass）
 		PlanStep aiStep = new PlanStep("code", "Modify code", "Modify the code",
@@ -1548,7 +1553,6 @@ class PlanSchedulerTest {
 		// MAVEN TOOL_STEP 必须在 worktree（Execution Workspace）下模块目录执行，
 		// 绝不能使用 plannerMetadata 的 Source Workspace。
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		ExecutionRecordRepository recordRepository = mock(ExecutionRecordRepository.class);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.MAVEN, true, 0, "BUILD SUCCESS", null, 5, null));
 		ExecutionWorkspaceService workspaceService = mock(ExecutionWorkspaceService.class);
@@ -1560,9 +1564,8 @@ class PlanSchedulerTest {
 		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
 		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
 			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
-		scheduler.setToolExecutionService(toolService);
+		wireTool(toolService);
 		scheduler.setExecutionWorkspaceService(workspaceService);
-		scheduler.setExecutionRecordRepository(recordRepository);
 
 		// Plan：step-1 AI（SUCCESS）、step-2 maven test（FAILED）；plannerMetadata
 		// 含 workspacePath=Source 主工作区 + executionMode=READ_WRITE
@@ -1645,8 +1648,7 @@ class PlanSchedulerTest {
 	void toolStepOutputFallsBackToExecutionRecordForAiInput() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
 		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
-		scheduler.setToolExecutionService(toolService);
-		scheduler.setExecutionRecordRepository(records);
+		wireTool(toolService, records);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.SEARCH, true, 0, "search output content", null, 5, null));
 
@@ -1671,37 +1673,15 @@ class PlanSchedulerTest {
 		assertEquals("search.results", artifact.get("name"));
 	}
 
-	/** 失败 1：sourceJob=null 且 ExecutionRecord 也不存在 → required artifact fail-closed。 */
-	@Test
-	void requiredArtifactFailsClosedWhenNoJobAndNoRecord() {
-		ToolExecutionService toolService = mock(ToolExecutionService.class);
-		scheduler.setToolExecutionService(toolService);
-		// 不设置 executionRecordRepository → fallback 无法查询 → required artifact 必须失败
-		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
-			DeterministicTool.SEARCH, true, 0, "output", null, 5, null));
-
-		Plan plan = plan(List.of(preAiToolStep("tool", "search-results", "search.results"),
-			aiConsumerStep("ai", "tool", "search-results", "search.results")),
-			List.of(new Dependency("tool", "ai", true)));
-		approve(plan);
-
-		PlanRun run = scheduler.start("approval-1");
-		scheduler.reconcile();
-		scheduler.reconcile();
-
-		assertEquals(StepRunStatus.SUCCESS, run.getSteps().get(0).getStatus());
-		assertEquals(StepRunStatus.FAILED, run.getSteps().get(1).getStatus());
-		assertTrue(run.getSteps().get(1).getError().contains("Required input artifact is unavailable"),
-			"required artifact 必须 fail-closed，实际=" + run.getSteps().get(1).getError());
-	}
-
+	// PHASE-1A-CLOSURE：原"无 ExecutionRecord 可查"场景已不可达——TOOL_STEP 记录
+	// 现由 ExecutionEngine 恒持久化（唯一写入者），fallback 永远可查；真正的
+	// fail-closed 分支由 requiredArtifactFailsClosedWhenRecordOutputBlank 覆盖。
 	/** 失败 2：ExecutionRecord 存在但 output 为空 → required artifact fail-closed。 */
 	@Test
 	void requiredArtifactFailsClosedWhenRecordOutputBlank() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
 		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
-		scheduler.setToolExecutionService(toolService);
-		scheduler.setExecutionRecordRepository(records);
+		wireTool(toolService, records);
 		// TOOL_STEP 成功但 output 为空字符串 → record.output 为空 → fallback 过滤掉
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.SEARCH, true, 0, "", null, 5, null));
@@ -1726,8 +1706,7 @@ class PlanSchedulerTest {
 	void fallbackDoesNotConsumeRecordFromOtherTask() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
 		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
-		scheduler.setToolExecutionService(toolService);
-		scheduler.setExecutionRecordRepository(records);
+		wireTool(toolService, records);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.SEARCH, true, 0, "correct output", null, 5, null));
 
@@ -1761,8 +1740,7 @@ class PlanSchedulerTest {
 	void fallbackDoesNotBindRecordFromOtherStep() {
 		ToolExecutionService toolService = mock(ToolExecutionService.class);
 		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
-		scheduler.setToolExecutionService(toolService);
-		scheduler.setExecutionRecordRepository(records);
+		wireTool(toolService, records);
 		when(toolService.execute(any())).thenReturn(new ToolExecutionResult(
 			DeterministicTool.SEARCH, true, 0, "correct output", null, 5, null));
 
@@ -1808,7 +1786,6 @@ class PlanSchedulerTest {
 			null, null, Map.of(), List.of(), RetryPolicy.noRetry(),
 			FailurePolicy.STOP_PLAN, false);
 		InMemoryExecutionRecordRepository records = new InMemoryExecutionRecordRepository();
-		scheduler.setExecutionRecordRepository(records);
 		// 预置一个匹配的 record（content 与 job artifact 不同）→ 不应被使用
 		ExecutionRecord record = new ExecutionRecord();
 		record.setId("record-source");

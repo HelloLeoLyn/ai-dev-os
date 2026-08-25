@@ -1,6 +1,5 @@
 package com.aidevos.orchestrator.audit;
 
-import com.aidevos.orchestrator.collaboration.AgentMessageType;
 import com.aidevos.orchestrator.job.ExecutionJob;
 import com.aidevos.orchestrator.outbox.JdbcConnectionContext;
 import com.aidevos.orchestrator.model.ExecutionRecord;
@@ -689,42 +688,6 @@ public class AuditService {
 			summary, Map.copyOf(enriched),
 			type + ":session:" + value(sessionId) + ":" + value(fromStatus) + ":"
 				+ value(toStatus) + ":" + UUID.randomUUID()));
-	}
-
-	/**
-	 * Records an agent collaboration event (AGENT_TEAM_CREATED /
-	 * AGENT_JOINED_TEAM / AGENT_MESSAGE_SENT / AGENT_HANDOFF /
-	 * AGENT_COLLABORATION_COMPLETED / AGENT_COLLABORATION_FAILED) carrying
-	 * the taskId and the team/from/to/messageType metadata so it appears on
-	 * the task timeline alongside the runtime session events.
-	 */
-	public void collaborationEvent(EventType type, String teamId, String taskId,
-			String sessionId, String fromAgent, String toAgent,
-			AgentMessageType messageType, String fromStatus, String toStatus,
-			String summary, Map<String, Object> metadata) {
-		Map<String, Object> enriched = new java.util.LinkedHashMap<>();
-		enriched.put("teamId", value(teamId));
-		if (sessionId != null) {
-			enriched.put("sessionId", sessionId);
-		}
-		if (fromAgent != null) {
-			enriched.put("fromAgent", fromAgent);
-		}
-		if (toAgent != null) {
-			enriched.put("toAgent", toAgent);
-		}
-		if (messageType != null) {
-			enriched.put("messageType", messageType.name());
-		}
-		if (metadata != null) {
-			enriched.putAll(metadata);
-		}
-		record(event(type, "agent-team", teamId, fromStatus, toStatus, taskId, null,
-			null, null, null, null, null, null, null, null, null, "SYSTEM",
-			"agent-collaboration", summary, Map.copyOf(enriched),
-			type + ":team:" + value(teamId) + ":" + value(fromAgent) + ":"
-				+ value(toAgent) + ":" + value(messageType == null ? null
-					: messageType.name()) + ":" + UUID.randomUUID()));
 	}
 
 	/**

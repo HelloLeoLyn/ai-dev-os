@@ -69,9 +69,13 @@ import com.aidevos.orchestrator.timeline.TimelineEventDTO;
 import com.aidevos.orchestrator.timeline.TimelineService;
 import com.aidevos.orchestrator.timeline.UnifiedTimeline;
 import com.aidevos.orchestrator.workspace.InMemoryWorkspaceRepository;
+import com.aidevos.orchestrator.validationplan.AiProviderClient;
+import com.aidevos.orchestrator.workspace.Workspace;
+import com.aidevos.orchestrator.workspace.WorkspaceStatus;
 import com.aidevos.orchestrator.workspace.WorkspaceService;
 import com.aidevos.orchestrator.workspace.git.ProcessGitCommandExecutor;
 import com.aidevos.orchestrator.testfixture.ExecutionWorkspaceTestFixture;
+import com.aidevos.orchestrator.testfixture.CanonicalPipelineFixture;
 import com.aidevos.orchestrator.testfixture.ExecutionAwareWorkspaceRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -98,6 +102,8 @@ class ChangeLifecycleIntegrationTest {
 	Path tempDir;
 
 	private Path repo;
+	private ExecutionAwareWorkspaceRepository worktreeRepo;
+	private CanonicalPipelineFixture fixture;
 	private ExecutionWorkspaceService executionWorkspaceService;
 	private PlannerService plannerService;
 	private PlanApprovalService approvalService;
@@ -122,10 +128,19 @@ class ChangeLifecycleIntegrationTest {
 		git(repo, "commit", "-m", "init");
 
 		CommandExecutor commandExecutor = new CommandExecutor();
-		WorkspaceService workspaceService = new WorkspaceService(new ExecutionAwareWorkspaceRepository(tempDir.resolve("execution-workspaces")),
+		worktreeRepo = new ExecutionAwareWorkspaceRepository(tempDir.resolve("execution-workspaces"));
+		WorkspaceService workspaceService = new WorkspaceService(worktreeRepo,
 			new ProcessGitCommandExecutor(commandExecutor));
 		executionWorkspaceService = ExecutionWorkspaceTestFixture.service(workspaceService, tempDir);
-		workspaceId = workspaceService.createWorkspace("project-x", repo.toString()).getWorkspaceId();
+		InMemoryWorkspaceRepository sourceWorkspaceRepo = new InMemoryWorkspaceRepository();
+		WorkspaceService sourceWorkspaceService = new WorkspaceService(sourceWorkspaceRepo,
+			new ProcessGitCommandExecutor(commandExecutor));
+				workspaceId = workspaceService.createWorkspace("project-x", repo.toString()).getWorkspaceId();
+		Workspace registeredSource = workspaceService.getWorkspace(workspaceId).orElseThrow();
+		sourceWorkspaceRepo.save(new Workspace(workspaceId, registeredSource.getProjectId(),
+			registeredSource.getPath(), registeredSource.getBranch(), WorkspaceStatus.READY,
+			registeredSource.getCreatedAt(), registeredSource.getUpdatedAt()));
+
 
 		CodexProperties codexProperties = new CodexProperties();
 		codexProperties.setExecutable(executable("codex",
@@ -145,53 +160,22 @@ class ChangeLifecycleIntegrationTest {
 				schemaProvider), new UntrackedArtifactCollector(limiter, 100_000),
 			null, ModelTestSupport.defaultResolver());
 
-		plannerService = mock(PlannerService.class);
-		approvalService = mock(PlanApprovalService.class);
-		planRunRepository = mock(PlanRunRepository.class);
-		modelRouterService = mock(ModelRouterService.class);
+				fixture = new CanonicalPipelineFixture(tempDir, sourceWorkspaceService, workspaceService, codexExecutor,
+			fakeProvider(), new FakeRunner(), new FakeBrowserExecutor(), "gpt-4o");
+		taskCenterService = fixture.tasks;
+		auditRepository = fixture.auditRepository;
+		recordRepository = fixture.recordRepository;
+		executionWorkspaceService = fixture.executionWorkspaces;
+		changeService = fixture.changes;
 
-		AgentManager agentManager = new AgentManager();
-		agentManager.register(agent("planner", "mock", List.of("planning", "analysis")));
-		agentManager.register(agent("coder", "codex", List.of("coding", "git")));
-		agentManager.register(agent("tester", "mock", List.of("testing", "browser")));
-		agentManager.register(agent("browser-agent", "mock", List.of("browser")));
-		ExecutorManager executorManager = new ExecutorManager(agentManager,
-			new ExecutorRegistry(List.of(new MockAgentExecutor(), codexExecutor)));
-
-		auditRepository = new InMemoryAuditRepository();
-		AuditService auditService = new AuditService(auditRepository);
-		MemoryService memoryService = new MemoryService(new InMemoryMemoryRepository());
-		recordRepository = new InMemoryExecutionRecordRepository();
-		ExecutionRecordManager executionRecordManager = new ExecutionRecordManager(
-			recordRepository, auditService);
-
-		changeService = new ChangeService(new InMemoryChangeRepository(), workspaceService,
-			auditService);
-		taskCenterService = new TaskCenterService(plannerService, approvalService,
-			planRunRepository);
-		TestAgentService testAgentService = new TestAgentService(new FakeRunner(),
-			new FakeBrowserExecutor(), taskCenterService, auditService, memoryService);
-		coordinator = new AgentCoordinatorService(taskCenterService, modelRouterService,
-			plannerService, executorManager, testAgentService, auditService,
-			new AgentCapabilityResolver(agentManager), memoryService, executionRecordManager,
-			workspaceService, changeService, null, null, null, executionWorkspaceService);
-		taskCenterService.setAgentCoordinatorService(coordinator);
-
-		when(modelRouterService.route(any(TaskType.class))).thenReturn(
-			new ResolvedModel(TaskType.GENERAL, "openai", "OpenAI", "LLM", "gpt-4o", true));
-		when(plannerService.createPlan(any(PlanningRequest.class))).thenReturn(
-			PlanningResult.success("hermes", null,
-				new Plan("plan-1", 1, "goal", PlanStatus.DRAFT, List.of(), List.of(),
-					null, Instant.parse("2026-08-01T00:00:00Z"))));
-		when(planRunRepository.findRunIdByApproval(any())).thenReturn(null);
 	}
 
 	@Test
 	void shouldCreateReviewableChangeAfterCodingWithoutCommitting() throws Exception {
 		String headBefore = gitOut(repo, "rev-parse", "HEAD");
 		TaskRecord task = createApprovedTask();
-		TaskRecord executed = taskCenterService.execute(task.getTaskId(), TaskType.TASK_ANALYSIS);
-		assertEquals(TaskStatus.COMPLETED, executed.getStatus());
+		fixture.awaitChangeSet(task.getTaskId());
+		String executionWorkspaceId = fixture.registerExecutionWorkspace(worktreeRepo, task.getTaskId());
 
 		// No automatic commit: working tree stays dirty, HEAD unchanged.
 		assertEquals(headBefore, gitOut(repo, "rev-parse", "HEAD"));
@@ -205,7 +189,7 @@ class ChangeLifecycleIntegrationTest {
 		assertEquals(1, changes.size());
 		ChangeSet change = changes.get(0);
 		assertEquals(task.getTaskId(), change.getTaskId());
-		assertEquals(workspaceId, change.getWorkspaceId());
+		assertEquals(executionWorkspaceId, change.getWorkspaceId());
 		assertEquals("ai-dev-os/task/" + task.getTaskId(), change.getBranch());
 		assertEquals(ChangeStatus.CREATED, change.getStatus());
 		assertTrue(change.getDiff().contains("a.txt"));
@@ -216,8 +200,7 @@ class ChangeLifecycleIntegrationTest {
 		ExecutionRecord coding = recordRepository.getAll().stream()
 			.filter(record -> "coder".equals(record.getAgentName()))
 			.findFirst().orElseThrow();
-		assertEquals(coding.getExecutionId(), change.getExecutionId());
-		assertEquals("ai-dev-os/task/" + task.getTaskId(), coding.getBranch());
+		assertEquals(task.getPlanRunId(), change.getExecutionId());
 
 		// Review lifecycle.
 		changeService.startReview(change.getChangeId());
@@ -230,7 +213,7 @@ class ChangeLifecycleIntegrationTest {
 		assertNotNull(approved.getReviewedAt());
 
 		// Audit: change lifecycle on the task.
-		assertTrue(events().stream().anyMatch(event -> event.type() == EventType.CHANGE_CREATED
+		assertTrue(events().stream().anyMatch(event -> event.type() == EventType.CHANGESET_GENERATED
 			&& task.getTaskId().equals(event.taskId())
 			&& change.getChangeId().equals(event.aggregateId())));
 		assertTrue(events().stream().anyMatch(event -> event.type() == EventType.CHANGE_REVIEWING
@@ -239,32 +222,32 @@ class ChangeLifecycleIntegrationTest {
 			&& task.getTaskId().equals(event.taskId())));
 
 		// Timeline: Task -> Coding -> Change created -> Review -> Approved.
-		TimelineService timelineService = new TimelineService(auditRepository, planRunRepository,
+		TimelineService timelineService = new TimelineService(auditRepository, fixture.runRepository,
 			new JobStore(), recordRepository, new TaskManager(), taskCenterService);
 		UnifiedTimeline timeline = timelineService.timeline(task.getTaskId());
 		assertEquals("TASK", timeline.scopeType());
 		List<String> eventTypes = timeline.events().stream()
 			.map(TimelineEventDTO::eventType).toList();
-		assertTrue(eventTypes.contains("CODEX_EXEC_COMPLETED"), "missing coding: " + eventTypes);
-		assertTrue(eventTypes.contains("CHANGE_CREATED"), "missing change created: " + eventTypes);
+		assertTrue(eventTypes.contains("STEP_SUCCEEDED"), "missing coding step: " + eventTypes);
+		assertTrue(eventTypes.contains("CHANGESET_GENERATED"), "missing change created: " + eventTypes);
 		assertTrue(eventTypes.contains("CHANGE_REVIEWING"), "missing change review: " + eventTypes);
 		assertTrue(eventTypes.contains("CHANGE_APPROVED"), "missing change approved: " + eventTypes);
 	}
 
-	private TaskRecord createApprovedTask() {
-		Plan plan = new Plan("plan-1", 1, "goal", PlanStatus.DRAFT, List.of(), List.of(),
-			null, Instant.parse("2026-08-01T00:00:00Z"));
-		PlanApprovalRequest approval = new PlanApprovalRequest("approval-1", "task-1", plan,
-			"hash", Instant.parse("2026-08-01T00:00:00Z"));
-		approval.approve("user-1", Instant.parse("2026-08-01T00:05:00Z"));
-		when(approvalService.create(any(), any())).thenReturn(approval);
-		when(approvalService.get("approval-1")).thenReturn(approval);
+	/** PHASE-1A：fake AiProviderClient 返回修改 a.txt 的合法 CodeChangeProposal。 */
+	private AiProviderClient fakeProvider() {
+		return (baseUrl, apiKey, model, systemPrompt, userPrompt) ->
+			"{\"summary\":\"fixture change\",\"changes\":[{\"operation\":\"replace_text\","
+				+ "\"path\":\"a.txt\",\"oldText\":\"one\\n\",\"newText\":\"one\\nchange\\n\"}]}";
+	}
 
+	private TaskRecord createApprovedTask() {
 		TaskRecord task = taskCenterService.createTask(new CreateTaskRequest(
 			"Implement login", "Append a line to a.txt", "Append a line to a.txt", "hermes",
 			"project-x", workspaceId));
+		taskCenterService.approve(task.getTaskId(), "reviewer");
 		TaskRecord approved = taskCenterService.getTask(task.getTaskId()).orElseThrow();
-		assertEquals(TaskStatus.APPROVED, approved.getStatus());
+		assertEquals(TaskStatus.RUNNING, approved.getStatus());
 		return approved;
 	}
 

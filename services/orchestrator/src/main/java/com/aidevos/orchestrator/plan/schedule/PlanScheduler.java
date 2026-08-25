@@ -20,8 +20,8 @@ import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.audit.EventType;
 import com.aidevos.orchestrator.execution.ExecutionBudget;
 import com.aidevos.orchestrator.execution.ExecutionContext;
+import com.aidevos.orchestrator.execution.ExecutionEngine;
 import com.aidevos.orchestrator.execution.ExecutionLimits;
-import com.aidevos.orchestrator.execution.ExecutionRecordRepository;
 import com.aidevos.orchestrator.execution.ExecutionStateRepository;
 import com.aidevos.orchestrator.execution.FailureClass;
 import com.aidevos.orchestrator.execution.FailureClassifier;
@@ -34,7 +34,6 @@ import com.aidevos.orchestrator.execution.RunExecutionState;
 import com.aidevos.orchestrator.execution.tool.DeterministicTool;
 import com.aidevos.orchestrator.execution.tool.ToolExecutionRequest;
 import com.aidevos.orchestrator.execution.tool.ToolExecutionResult;
-import com.aidevos.orchestrator.execution.tool.ToolExecutionService;
 import com.aidevos.orchestrator.execution.tool.ToolWorkingDirectoryResolver;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspace;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService;
@@ -46,12 +45,14 @@ import com.aidevos.orchestrator.human.HumanApprovalRepository;
 import com.aidevos.orchestrator.human.HumanApprovalStatus;
 import com.aidevos.orchestrator.execution.ExecutionArtifact;
 import com.aidevos.orchestrator.execution.ExecutionResult;
+import com.aidevos.orchestrator.execution.ToolRetry;
+import com.aidevos.orchestrator.execution.ToolStepContext;
+import com.aidevos.orchestrator.execution.ToolStepOutcome;
 import com.aidevos.orchestrator.job.ExecutionJob;
 import com.aidevos.orchestrator.job.JobService;
 import com.aidevos.orchestrator.job.JobStatus;
 import com.aidevos.orchestrator.job.JobSubmissionResponse;
 import com.aidevos.orchestrator.model.TaskDefinition;
-import com.aidevos.orchestrator.model.ExecutionRecord;
 import com.aidevos.orchestrator.plan.Dependency;
 import com.aidevos.orchestrator.plan.ArtifactReference;
 import com.aidevos.orchestrator.plan.ExpectedArtifact;
@@ -90,10 +91,9 @@ public class PlanScheduler {
 	private final PlanRunRepository runRepository;
 	private final AuditService auditService;
 	private final String coordinatorId = "scheduler-" + UUID.randomUUID();
-	private volatile ToolExecutionService toolExecutionService;
 	private volatile ExecutionWorkspaceService executionWorkspaceService;
 	private volatile SystemStepService systemStepService;
-	private volatile ExecutionRecordRepository executionRecordRepository;
+	private volatile ExecutionEngine executionEngine;
 	private volatile HumanApprovalRepository humanApprovalRepository;
 	private volatile ExecutionStateRepository executionStateRepository =
 		new InMemoryExecutionStateRepository();
@@ -101,8 +101,8 @@ public class PlanScheduler {
 		Thread.ofPlatform().daemon().name("plan-run-monitor").factory());
 
 	@Autowired(required = false)
-	public void setToolExecutionService(ToolExecutionService service) {
-		this.toolExecutionService = service;
+	public void setExecutionEngine(ExecutionEngine engine) {
+		this.executionEngine = engine;
 	}
 
 	@Autowired(required = false)
@@ -113,11 +113,6 @@ public class PlanScheduler {
 	@Autowired(required = false)
 	public void setExecutionWorkspaceService(ExecutionWorkspaceService service) {
 		this.executionWorkspaceService = service;
-	}
-
-	@Autowired(required = false)
-	public void setExecutionRecordRepository(ExecutionRecordRepository repository) {
-		this.executionRecordRepository = repository;
 	}
 
 	@Autowired(required = false)
@@ -677,12 +672,13 @@ public class PlanScheduler {
 
 	/**
 	 * Runs a TOOL_STEP without an LLM through the deterministic executor.
-	 * The tool is retried up to the budget maxToolRetries and the outcome is
-	 * persisted as an ExecutionRecord with a FailureClass.
+	 * PHASE-1A-CLOSURE：执行与 ExecutionRecord 生成/保存统一由 ExecutionEngine 完成
+	 * （executeToolStep）；本方法只构建工具请求并推进 StepRun/PlanRun 状态机，
+	 * 不再直接接触 ExecutionRecordRepository。
 	 */
 	private void executeDeterministicStep(PlanRun run, PlanStep definition, StepRun step,
 			StepAttempt attempt) {
-		if (toolExecutionService == null) {
+		if (executionEngine == null) {
 			throw new IllegalStateException("Deterministic tool execution service unavailable");
 		}
 		ExecutionBudget budget = ExecutionBudget.resolve(plannerMetadata(run));
@@ -692,27 +688,32 @@ public class PlanScheduler {
 		ToolExecutionRequest request = ToolExecutionRequest.of(deterministicTool(definition),
 			arguments(definition), stepWorkingDirectory(definition, workspacePath(run)),
 			stepTimeout(definition), Map.of(), inputs);
-		ToolExecutionResult result = null;
 		int maxRetries = Math.max(0, budget.maxToolRetries());
-		for (int attemptNumber = 0; attemptNumber <= maxRetries; attemptNumber++) {
-			result = toolExecutionService.execute(request);
-			if (result.success() || !FailureClassifier.isRetryable(result.failureClass())) {
-				break;
-			}
+		ToolStepContext toolContext = new ToolStepContext(run.getOriginalTaskId(),
+			definition.assignment() == null ? null : definition.assignment().agentName(),
+			definition.toolName() == null || definition.toolName().isBlank()
+				? request.tool().name() : definition.toolName(),
+			run.getId(), step.getId(), attempt.getId(),
+			request.workdir() == null || request.workdir().isBlank()
+				? workspacePath(run) : request.workdir(),
+			budget.validationProfile().name());
+		ToolStepOutcome outcome = executionEngine.executeToolStep(request, toolContext,
+			maxRetries);
+		ToolExecutionResult result = outcome.result();
+		String recordId = outcome.recordId();
+		// 回放重试期间的运行状态记录与守卫审计（语义与旧内联循环一致）。
+		for (ToolRetry retry : outcome.retries()) {
 			RunExecutionState state = executionState(run);
-			FailureClass failureClass = result.failureClass();
+			FailureClass failureClass = retry.failureClass();
 			state.recordFailure(failureClass, FailureClassifier.severity(failureClass),
-				FailureResponse.RETRY_TOOL, attemptNumber + 1, maxRetries + 1,
-				toolFailureMessage(result));
+				FailureResponse.RETRY_TOOL, retry.attemptNumber() + 1, maxRetries + 1,
+				toolFailureMessage(retry.failedResult()));
 			executionStateRepository.save(state);
 			auditService.guardrailEvent(EventType.EXECUTION_RETRY, run, step, attempt,
 				"RUNNING", "RETRY",
-				"Tool retry " + (attemptNumber + 1) + "/" + (maxRetries + 1),
+				"Tool retry " + (retry.attemptNumber() + 1) + "/" + (maxRetries + 1),
 				failureMetadata(state));
 		}
-		ExecutionRecord record = persistToolRecord(run, definition, step, attempt, result, budget,
-			request.workdir());
-		String recordId = record == null ? null : record.getId();
 		Instant now = Instant.now(clock);
 		if (result.success()) {
 			RunExecutionState state = executionState(run);
@@ -732,6 +733,8 @@ public class PlanScheduler {
 	 * Runs a SYSTEM_STEP without an LLM, an external tool or an AI job through
 	 * the system action allowlist. Unknown or unregistered actions fail
 	 * closed; the outcome is audited and the step/run lifecycle is persisted.
+	 * PHASE-1A：SYSTEM_STEP 不再生成业务 ExecutionRecord（唯一写者是
+	 * ExecutionEngine）；步骤记录只有 StepAttempt/StepRun 状态机。
 	 */
 	private void executeSystemStep(PlanRun run, PlanStep definition, StepRun step,
 			StepAttempt attempt) {
@@ -743,24 +746,18 @@ public class PlanScheduler {
 			metadataString(run, "projectId"), workspacePath(run), run.getId(),
 			step.getId(), attempt.getId(), Map.copyOf(definition.parameters()));
 		SystemActionResult result = systemStepService.execute(actionName, context);
-		String recordedId = result.metadata().get("recordId") instanceof String id
-			&& !id.isBlank() ? id : null;
-		ExecutionRecord record = recordedId == null
-			? persistSystemRecord(run, definition, step, attempt, result) : null;
-		String recordId = recordedId != null ? recordedId
-			: record == null ? null : record.getId();
 		Instant now = Instant.now(clock);
 		if (result.success()) {
 			RunExecutionState state = executionState(run);
 			state.resetConsecutiveFailures();
 			executionStateRepository.save(state);
-			attempt.markSuccess(recordId, now);
+			attempt.markSuccess(null, now);
 			step.markSuccess(now);
 			auditService.stepEvent(EventType.STEP_SUCCEEDED, run, step, attempt, "RUNNING",
 				step.getStatus().name());
 		}
 		else {
-			fail(run, step, attempt, result.message(), recordId, null, false);
+			fail(run, step, attempt, result.message(), null, null, false);
 		}
 	}
 
@@ -776,37 +773,6 @@ public class PlanScheduler {
 	private String metadataString(PlanRun run, String key) {
 		Object value = plannerMetadata(run).get(key);
 		return value == null ? "" : String.valueOf(value);
-	}
-
-	private ExecutionRecord persistSystemRecord(PlanRun run, PlanStep definition, StepRun step,
-			StepAttempt attempt, SystemActionResult result) {
-		if (executionRecordRepository == null) {
-			return null;
-		}
-		ExecutionRecord record = new ExecutionRecord();
-		record.setId("system-" + UUID.randomUUID());
-		record.setExecutionId(record.getId());
-		record.setTaskId(run.getOriginalTaskId());
-		record.setAgentName(definition.assignment() == null ? null
-			: definition.assignment().agentName());
-		record.setExecutorName("system");
-		record.setOperation(systemActionName(definition));
-		record.setStatus(result.success() ? "SUCCESS" : "FAILED");
-		record.setMessage(result.success() ? "System step succeeded" : "System step failed");
-		record.setOutput(result.message());
-		record.setErrorCode(result.success() ? null : "SYSTEM_STEP_FAILED");
-		record.setPlanRunId(run.getId());
-		record.setStepRunId(step.getId());
-		record.setAttemptId(attempt.getId());
-		record.setWorkspace(workspacePath(run));
-		record.setExecutionType(StepExecutionType.SYSTEM_STEP.name());
-		record.setValidationProfile(ExecutionBudget.resolve(plannerMetadata(run))
-			.validationProfile().name());
-		Instant now = Instant.now(clock);
-		record.setStartedAt(now);
-		record.setCompletedAt(now);
-		executionRecordRepository.save(record);
-		return record;
 	}
 
 	/**
@@ -938,43 +904,6 @@ public class PlanScheduler {
 
 	private String humanGateApprovalId(PlanRun run, StepRun step) {
 		return "gate-" + run.getId() + ":" + step.getStepId();
-	}
-
-	private ExecutionRecord persistToolRecord(PlanRun run, PlanStep definition, StepRun step,
-			StepAttempt attempt, ToolExecutionResult result, ExecutionBudget budget,
-			String workingDirectory) {
-		if (executionRecordRepository == null) {
-			return null;
-		}
-		ExecutionRecord record = new ExecutionRecord();
-		record.setId("tool-" + UUID.randomUUID());
-		record.setExecutionId(record.getId());
-		record.setTaskId(run.getOriginalTaskId());
-		record.setAgentName(definition.assignment() == null ? null
-			: definition.assignment().agentName());
-		record.setExecutorName("deterministic");
-		record.setOperation(definition.toolName() == null || definition.toolName().isBlank()
-			? result.tool().name() : definition.toolName());
-		record.setStatus(result.success() ? "SUCCESS" : "FAILED");
-		record.setMessage(result.success() ? "Tool step succeeded" : "Tool step failed");
-		record.setOutput(result.output());
-		record.setExitCode(result.exitCode());
-		record.setErrorCode(result.failureClass() == null ? null : result.failureClass().name());
-		record.setErrorMessage(result.error());
-		record.setPlanRunId(run.getId());
-		record.setStepRunId(step.getId());
-		record.setAttemptId(attempt.getId());
-		// SELF-HOSTING-GATE-BLOCKER-01-FIX：记录 tool 实际 workingDirectory（模块级目录），
-		// 而非 execution workspace root；UI/Diagnosis evidence 直接读取真实目录。
-		record.setWorkspace(workingDirectory == null || workingDirectory.isBlank()
-			? workspacePath(run) : workingDirectory);
-		record.setExecutionType(definition.executionType().name());
-		record.setValidationProfile(budget.validationProfile().name());
-		Instant now = Instant.now(clock);
-		record.setStartedAt(now.minusMillis(result.durationMs()));
-		record.setCompletedAt(now);
-		executionRecordRepository.save(record);
-		return record;
 	}
 
 	private DeterministicTool deterministicTool(PlanStep definition) {
@@ -1250,23 +1179,12 @@ public class PlanScheduler {
 						|| reference.artifactName().equals(item.getName()))
 					.findFirst().orElse(null);
 			// TOOL-AI-ARTIFACT-HANDOFF-FIX-V1：TOOL_STEP 走 deterministic 执行器且
-			// 不创建 ExecutionJob（sourceJob=null）→ 最小 handoff：fallback 查
-			// ExecutionRecord（taskId+stepRunId）取其 output 作为 artifact content。
-			if (artifact == null && executionRecordRepository != null) {
-				artifact = executionRecordRepository.getAll().stream()
-					.filter(record -> run.getOriginalTaskId().equals(record.getTaskId()))
-					.filter(record -> sourceRun.getId().equals(record.getStepRunId()))
-					.filter(record -> record.getOutput() != null && !record.getOutput().isBlank())
-					.findFirst()
-					.map(record -> {
-						ExecutionArtifact fallback = new ExecutionArtifact();
-						fallback.setType(reference.artifactType());
-						fallback.setName(reference.artifactName());
-						fallback.setMediaType("text/plain");
-						fallback.setContent(record.getOutput());
-						return fallback;
-					})
-					.orElse(null);
+			// 不创建 ExecutionJob（sourceJob=null）→ 最小 handoff：经 ExecutionEngine
+			// （记录唯一 authority）查 TOOL_STEP 记录取其 output 作为 artifact content。
+			if (artifact == null && executionEngine != null) {
+				artifact = executionEngine.findToolOutputArtifact(
+					run.getOriginalTaskId(), sourceRun.getId(),
+					reference.artifactType(), reference.artifactName());
 			}
 			if (artifact == null) {
 				if (reference.required()) {

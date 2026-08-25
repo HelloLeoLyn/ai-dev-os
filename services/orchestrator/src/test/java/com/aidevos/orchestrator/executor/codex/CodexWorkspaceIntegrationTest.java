@@ -14,7 +14,6 @@ import java.util.Set;
 import com.aidevos.orchestrator.approval.CodingApprovalService;
 import com.aidevos.orchestrator.agentcapability.AgentCapabilityResolver;
 import com.aidevos.orchestrator.agentcoordinator.AgentCoordinatorService;
-import com.aidevos.orchestrator.agentcoordinator.AgentExecutionPlan;
 import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.audit.EventQuery;
 import com.aidevos.orchestrator.audit.EventRecord;
@@ -63,11 +62,13 @@ import com.aidevos.orchestrator.testagent.browser.BrowserTestExecutor;
 import com.aidevos.orchestrator.testagent.browser.BrowserTestResult;
 import com.aidevos.orchestrator.workspace.InMemoryWorkspaceRepository;
 import com.aidevos.orchestrator.workspace.Workspace;
+import com.aidevos.orchestrator.workspace.WorkspaceStatus;
 import com.aidevos.orchestrator.workspace.WorkspaceService;
 import com.aidevos.orchestrator.workspace.git.GitDiff;
 import com.aidevos.orchestrator.workspace.git.GitStatus;
 import com.aidevos.orchestrator.workspace.git.ProcessGitCommandExecutor;
 import com.aidevos.orchestrator.testfixture.ExecutionWorkspaceTestFixture;
+import com.aidevos.orchestrator.testfixture.CanonicalPipelineFixture;
 import com.aidevos.orchestrator.testfixture.ExecutionAwareWorkspaceRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -95,7 +96,9 @@ class CodexWorkspaceIntegrationTest {
 	private CommandExecutor commandExecutor;
 	private CodexProperties codexProperties;
 	private CodexExecutor codexExecutor;
+	private ExecutionAwareWorkspaceRepository worktreeRepo;
 	private WorkspaceService workspaceService;
+	private WorkspaceService sourceWorkspaceService;
 	private ExecutionWorkspaceService executionWorkspaceService;
 	private String workspaceId;
 	private InMemoryExecutionRecordRepository recordRepository;
@@ -132,10 +135,19 @@ class CodexWorkspaceIntegrationTest {
 			codexProperties, new CodexCommandBuilder(codexProperties, new CoderPromptBuilder(),
 				schemaProvider), new UntrackedArtifactCollector(limiter, 100_000), null, ModelTestSupport.defaultResolver());
 
-		workspaceService = new WorkspaceService(new ExecutionAwareWorkspaceRepository(tempDir.resolve("execution-workspaces")),
+		worktreeRepo = new ExecutionAwareWorkspaceRepository(tempDir.resolve("execution-workspaces"));
+		workspaceService = new WorkspaceService(worktreeRepo,
 			new ProcessGitCommandExecutor(commandExecutor));
 		executionWorkspaceService = ExecutionWorkspaceTestFixture.service(workspaceService, tempDir);
+		InMemoryWorkspaceRepository sourceWorkspaceRepo = new InMemoryWorkspaceRepository();
+		sourceWorkspaceService = new WorkspaceService(sourceWorkspaceRepo,
+			new ProcessGitCommandExecutor(commandExecutor));
 		workspaceId = workspaceService.createWorkspace("project-x", repo.toString()).getWorkspaceId();
+		Workspace registeredSource = workspaceService.getWorkspace(workspaceId).orElseThrow();
+		sourceWorkspaceRepo.save(new Workspace(workspaceId, registeredSource.getProjectId(),
+			registeredSource.getPath(), registeredSource.getBranch(), WorkspaceStatus.READY,
+			registeredSource.getCreatedAt(), registeredSource.getUpdatedAt()));
+
 	}
 
 	@Test
@@ -176,82 +188,46 @@ class CodexWorkspaceIntegrationTest {
 	}
 
 	@Test
-	void shouldPersistGitStateIntoClosedLoopExecutionRecord() {
-		TaskRecord task = runClosedLoop();
+	void shouldPersistCanonicalExecutionRecordForClosedLoop() throws Exception {
+		fixture = new CanonicalPipelineFixture(tempDir,
+			sourceWorkspaceService, workspaceService, codexExecutor, fakeProvider(), new FakeRunner(),
+			new FakeBrowserExecutor(), "gpt-4o");
+		try {
+			TaskRecord task = taskCenterService().createTask(new CreateTaskRequest(
+				"Implement login", "Append a line to a.txt", "Append a line to a.txt", "hermes",
+				"project-x", workspaceId));
+			taskCenterService().approve(task.getTaskId(), "reviewer");
+			fixture.awaitChangeSet(task.getTaskId());
+		String executionWorkspaceId = fixture.registerExecutionWorkspace(worktreeRepo, task.getTaskId());
 
-		assertEquals(TaskStatus.COMPLETED, task.getStatus());
-		ExecutionRecord coding = executionRecord("coder");
-		assertEquals(executionWorkspaceService.findByTaskId(task.getTaskId()).getExecutionWorkspace(), coding.getWorkspace());
-		assertEquals(0, coding.getExitCode());
-		assertTrue(coding.getGitStatus() != null && coding.getGitStatus().contains("modified=1"));
-		assertTrue(coding.getGitDiffStat() != null && coding.getGitDiffStat().contains("a.txt"));
-		assertTrue(events().stream().anyMatch(
-			event -> event.type() == EventType.CODEX_EXEC_STARTED));
-		assertTrue(events().stream().anyMatch(
-			event -> event.type() == EventType.CODEX_EXEC_COMPLETED));
+			ExecutionRecord coding = fixture.recordRepository.getAll().stream()
+				.filter(record -> "coder".equals(record.getAgentName()))
+				.findFirst().orElseThrow();
+			assertEquals(
+				fixture.executionWorkspaces.findByTaskId(task.getTaskId()).getExecutionWorkspace(),
+				coding.getWorkspace());
+			assertEquals("SUCCESS", coding.getStatus());
+			assertTrue(coding.getArtifacts().stream()
+				.anyMatch(artifact -> "code-change-proposal".equals(artifact.getType())));
+			assertTrue(fixture.changes.getChangesByTask(task.getTaskId()).get(0).getDiff()
+				.contains("a.txt"));
+		}
+		finally {
+			fixture.close();
+		}
 	}
 
-	private TaskRecord runClosedLoop() {
-		PlannerService plannerService = mock(PlannerService.class);
-		PlanApprovalService approvalService = mock(PlanApprovalService.class);
-		PlanRunRepository planRunRepository = mock(PlanRunRepository.class);
-		ModelRouterService modelRouterService = mock(ModelRouterService.class);
+	private TaskCenterService taskCenterService() {
+		return fixture.tasks;
+	}
 
-		AgentManager agentManager = new AgentManager();
-		agentManager.register(agent("planner", "mock", List.of("planning", "analysis")));
-		agentManager.register(agent("coder", "codex", List.of("coding", "git")));
-		agentManager.register(agent("tester", "mock", List.of("testing", "browser")));
-		agentManager.register(agent("browser-agent", "mock", List.of("browser")));
-		ExecutorRegistry registry = new ExecutorRegistry(List.of(new MockAgentExecutor(),
-			codexExecutor));
-		ExecutorManager executorManager = new ExecutorManager(agentManager, registry);
+	private CanonicalPipelineFixture fixture;
 
-		auditRepository = new InMemoryAuditRepository();
-		AuditService auditService = new AuditService(auditRepository);
-		InMemoryMemoryRepository memoryRepository = new InMemoryMemoryRepository();
-		MemoryService memoryService = new MemoryService(memoryRepository);
-		recordRepository = new InMemoryExecutionRecordRepository();
-		ExecutionRecordManager executionRecordManager = new ExecutionRecordManager(
-			recordRepository, auditService);
-
-		TaskCenterService taskCenterService = new TaskCenterService(plannerService,
-			approvalService, planRunRepository);
-		TestAgentService testAgentService = new TestAgentService(new FakeRunner(),
-			new FakeBrowserExecutor(), taskCenterService, auditService, memoryService);
-		AgentCoordinatorService coordinator = new AgentCoordinatorService(taskCenterService,
-			modelRouterService, plannerService, executorManager, testAgentService, auditService,
-			new AgentCapabilityResolver(agentManager), memoryService, executionRecordManager,
-			workspaceService, null, null, null, null, executionWorkspaceService);
-		taskCenterService.setAgentCoordinatorService(coordinator);
-
-		when(modelRouterService.route(any(TaskType.class))).thenReturn(
-			new ResolvedModel(TaskType.GENERAL, "openai", "OpenAI", "LLM", "gpt-4o", true));
-		when(plannerService.createPlan(any(PlanningRequest.class))).thenReturn(
-			PlanningResult.success("hermes", null,
-				new Plan("plan-1", 1, "goal", PlanStatus.DRAFT, List.of(), List.of(),
-					null, Instant.parse("2026-08-01T00:00:00Z"))));
-		when(planRunRepository.findRunIdByApproval(any())).thenReturn(null);
-
-		Plan plan = new Plan("plan-1", 1, "goal", PlanStatus.DRAFT, List.of(), List.of(),
-			null, Instant.parse("2026-08-01T00:00:00Z"));
-		PlanApprovalRequest approval = new PlanApprovalRequest("approval-1", "task-1", plan,
-			"hash", Instant.parse("2026-08-01T00:00:00Z"));
-		approval.approve("user-1", Instant.parse("2026-08-01T00:05:00Z"));
-		when(approvalService.create(any(), any())).thenReturn(approval);
-		when(approvalService.get("approval-1")).thenReturn(approval);
-
-		TaskRecord task = taskCenterService.createTask(new CreateTaskRequest(
-			"Implement login", "Append a line to a.txt", "Append a line to a.txt", "hermes",
-			"project-x", workspaceId));
-		TaskRecord approved = taskCenterService.getTask(task.getTaskId()).orElseThrow();
-		assertEquals(TaskStatus.APPROVED, approved.getStatus());
-
-		TaskRecord executed = taskCenterService.execute(approved.getTaskId(),
-			TaskType.TASK_ANALYSIS);
-		List<AgentExecutionPlan> steps = coordinator.getCollaborationPlan(task.getTaskId())
-			.orElseThrow();
-		assertTrue(steps.stream().allMatch(step -> workspaceId.equals(step.getWorkspaceId())));
-		return executed;
+	/** PHASE-1A：fake AiProviderClient 返回修改 a.txt 的合法 CodeChangeProposal。 */
+	private com.aidevos.orchestrator.validationplan.AiProviderClient fakeProvider() {
+		return (baseUrl, apiKey, model, systemPrompt, userPrompt) ->
+			"{\"summary\":\"fixture change\",\"changes\":[{\"operation\":\"replace_text\","
+				+ "\"path\":\"a.txt\",\"oldText\":\"one\\n\",\"newText\":\"one\\nchange\\n\"}]}";
 	}
 
 	private ExecutionRecord executionRecord(String agentName) {

@@ -6,14 +6,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
 
-import com.aidevos.orchestrator.agentcapability.AgentCapabilityResolver;
-import com.aidevos.orchestrator.agentcoordinator.AgentCoordinatorService;
 import com.aidevos.orchestrator.approval.CodingApprovalService;
-import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.audit.EventQuery;
 import com.aidevos.orchestrator.audit.EventRecord;
 import com.aidevos.orchestrator.audit.EventType;
@@ -23,14 +19,9 @@ import com.aidevos.orchestrator.change.ChangeSet;
 import com.aidevos.orchestrator.change.ChangeStatus;
 import com.aidevos.orchestrator.change.InMemoryChangeRepository;
 import com.aidevos.orchestrator.execution.ArtifactContentLimiter;
-import com.aidevos.orchestrator.execution.ExecutionRecordManager;
 import com.aidevos.orchestrator.execution.InMemoryExecutionRecordRepository;
 import com.aidevos.orchestrator.execution.workspace.CodingWorkspaceProperties;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService;
-import com.aidevos.orchestrator.execution.workspace.WorkspaceResolver;
-import com.aidevos.orchestrator.executor.ExecutorManager;
-import com.aidevos.orchestrator.executor.ExecutorRegistry;
-import com.aidevos.orchestrator.executor.MockAgentExecutor;
 import com.aidevos.orchestrator.executor.codex.CodexApprovalPolicy;
 import com.aidevos.orchestrator.executor.codex.CodexCommandBuilder;
 import com.aidevos.orchestrator.executor.codex.CodexExecutor;
@@ -43,39 +34,26 @@ import com.aidevos.orchestrator.executor.git.GitExecutor;
 import com.aidevos.orchestrator.executor.git.GitInspector;
 import com.aidevos.orchestrator.executor.git.UntrackedArtifactCollector;
 import com.aidevos.orchestrator.job.JobStore;
-import com.aidevos.orchestrator.memory.InMemoryMemoryRepository;
-import com.aidevos.orchestrator.memory.MemoryService;
-import com.aidevos.orchestrator.manager.AgentManager;
-import com.aidevos.orchestrator.model.AgentDefinition;
-import com.aidevos.orchestrator.modelrouter.ModelRouterService;
-import com.aidevos.orchestrator.modelrouter.ResolvedModel;
-import com.aidevos.orchestrator.modelrouter.TaskType;
-import com.aidevos.orchestrator.plan.Plan;
-import com.aidevos.orchestrator.plan.PlanStatus;
-import com.aidevos.orchestrator.plan.approval.PlanApprovalRequest;
-import com.aidevos.orchestrator.plan.approval.PlanApprovalService;
-import com.aidevos.orchestrator.plan.run.PlanRunRepository;
-import com.aidevos.orchestrator.planner.PlannerService;
-import com.aidevos.orchestrator.planner.PlanningRequest;
-import com.aidevos.orchestrator.planner.PlanningResult;
 import com.aidevos.orchestrator.task.TaskManager;
 import com.aidevos.orchestrator.taskcenter.CreateTaskRequest;
 import com.aidevos.orchestrator.taskcenter.TaskCenterService;
 import com.aidevos.orchestrator.taskcenter.TaskRecord;
-import com.aidevos.orchestrator.taskcenter.TaskStatus;
-import com.aidevos.orchestrator.testagent.TestAgentService;
 import com.aidevos.orchestrator.testagent.TestCommandResult;
 import com.aidevos.orchestrator.testagent.TestCommandRunner;
 import com.aidevos.orchestrator.testagent.browser.BrowserTestExecutor;
 import com.aidevos.orchestrator.testagent.browser.BrowserTestResult;
+import com.aidevos.orchestrator.testfixture.CanonicalPipelineFixture;
+import com.aidevos.orchestrator.testfixture.ExecutionAwareWorkspaceRepository;
 import com.aidevos.orchestrator.timeline.TimelineEventDTO;
 import com.aidevos.orchestrator.timeline.TimelineService;
 import com.aidevos.orchestrator.timeline.UnifiedTimeline;
+import com.aidevos.orchestrator.validationplan.AiProviderClient;
 import com.aidevos.orchestrator.workspace.InMemoryWorkspaceRepository;
+import com.aidevos.orchestrator.workspace.Workspace;
+import com.aidevos.orchestrator.workspace.WorkspaceStatus;
 import com.aidevos.orchestrator.workspace.WorkspaceService;
 import com.aidevos.orchestrator.workspace.git.ProcessGitCommandExecutor;
-import com.aidevos.orchestrator.testfixture.ExecutionWorkspaceTestFixture;
-import com.aidevos.orchestrator.testfixture.ExecutionAwareWorkspaceRepository;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -83,16 +61,16 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * End-to-end commit flow: closed-loop coding produces an APPROVED change set,
- * CommitService commits it in the real temporary git repository and records
- * the resulting hash. Asserts the working tree is clean, the ChangeSet is
- * COMMITTED, no remote exists and the COMMIT plus CHANGE_COMMITTED events
- * show in the timeline.
+ * End-to-end commit flow (PHASE-1A：canonical pipeline driver): the canonical
+ * closed loop (Task → PlanRun → ExecutionEngine → structured generation →
+ * patch.apply → ChangeSet handoff) produces an APPROVED change set, CommitService
+ * commits it in the real temporary git repository and records the resulting hash.
+ * Asserts the working tree is clean, the ChangeSet is COMMITTED, no remote exists
+ * and the COMMIT plus CHANGE_COMMITTED events show in the timeline.
  */
 class CommitLifecycleIntegrationTest {
 
@@ -100,15 +78,14 @@ class CommitLifecycleIntegrationTest {
 	Path tempDir;
 
 	private Path repo;
+	private ExecutionAwareWorkspaceRepository worktreeRepo;
+	private CanonicalPipelineFixture fixture;
 	private ExecutionWorkspaceService executionWorkspaceService;
 	private TaskCenterService taskCenterService;
-	private AgentCoordinatorService coordinator;
 	private ChangeService changeService;
 	private CommitService commitService;
 	private InMemoryAuditRepository auditRepository;
 	private InMemoryExecutionRecordRepository recordRepository;
-	private PlanApprovalService approvalService;
-	private PlanRunRepository planRunRepository;
 	private String workspaceId;
 
 	@BeforeEach
@@ -123,10 +100,18 @@ class CommitLifecycleIntegrationTest {
 		git(repo, "commit", "-m", "init");
 
 		CommandExecutor commandExecutor = new CommandExecutor();
-		WorkspaceService workspaceService = new WorkspaceService(new ExecutionAwareWorkspaceRepository(tempDir.resolve("execution-workspaces")),
+		worktreeRepo = new ExecutionAwareWorkspaceRepository(tempDir.resolve("execution-workspaces"));
+		WorkspaceService workspaceService = new WorkspaceService(worktreeRepo,
 			new ProcessGitCommandExecutor(commandExecutor));
-		executionWorkspaceService = ExecutionWorkspaceTestFixture.service(workspaceService, tempDir);
-		workspaceId = workspaceService.createWorkspace("project-x", repo.toString()).getWorkspaceId();
+		InMemoryWorkspaceRepository sourceWorkspaceRepo = new InMemoryWorkspaceRepository();
+		WorkspaceService sourceWorkspaceService = new WorkspaceService(sourceWorkspaceRepo,
+			new ProcessGitCommandExecutor(commandExecutor));
+				workspaceId = workspaceService.createWorkspace("project-x", repo.toString()).getWorkspaceId();
+		Workspace registeredSource = workspaceService.getWorkspace(workspaceId).orElseThrow();
+		sourceWorkspaceRepo.save(new Workspace(workspaceId, registeredSource.getProjectId(),
+			registeredSource.getPath(), registeredSource.getBranch(), WorkspaceStatus.READY,
+			registeredSource.getCreatedAt(), registeredSource.getUpdatedAt()));
+
 
 		CodexProperties codexProperties = new CodexProperties();
 		codexProperties.setExecutable(executable("codex",
@@ -146,54 +131,29 @@ class CommitLifecycleIntegrationTest {
 				schemaProvider), new UntrackedArtifactCollector(limiter, 100_000),
 			null, ModelTestSupport.defaultResolver());
 
-		PlannerService plannerService = mock(PlannerService.class);
-		approvalService = mock(PlanApprovalService.class);
-		planRunRepository = mock(PlanRunRepository.class);
-		ModelRouterService modelRouterService = mock(ModelRouterService.class);
-
-		AgentManager agentManager = new AgentManager();
-		agentManager.register(agent("planner", "mock", List.of("planning", "analysis")));
-		agentManager.register(agent("coder", "codex", List.of("coding", "git")));
-		agentManager.register(agent("tester", "mock", List.of("testing", "browser")));
-		agentManager.register(agent("browser-agent", "mock", List.of("browser")));
-		ExecutorManager executorManager = new ExecutorManager(agentManager,
-			new ExecutorRegistry(List.of(new MockAgentExecutor(), codexExecutor)));
-
-		auditRepository = new InMemoryAuditRepository();
-		AuditService auditService = new AuditService(auditRepository);
-		MemoryService memoryService = new MemoryService(new InMemoryMemoryRepository());
-		recordRepository = new InMemoryExecutionRecordRepository();
-		ExecutionRecordManager executionRecordManager = new ExecutionRecordManager(
-			recordRepository, auditService);
-
-		changeService = new ChangeService(new InMemoryChangeRepository(), workspaceService,
-			auditService);
+		fixture = new CanonicalPipelineFixture(tempDir, sourceWorkspaceService, workspaceService, codexExecutor,
+			fakeProvider(), new FakeRunner(), new FakeBrowserExecutor(), "gpt-4o");
+		taskCenterService = fixture.tasks;
+		auditRepository = fixture.auditRepository;
+		recordRepository = fixture.recordRepository;
+		executionWorkspaceService = fixture.executionWorkspaces;
+		changeService = fixture.changes;
 		commitService = new CommitService(new InMemoryCommitRepository(), changeService,
-			workspaceService, new ProcessGitCommandExecutor(commandExecutor), auditService);
-		taskCenterService = new TaskCenterService(plannerService, approvalService,
-			planRunRepository);
-		TestAgentService testAgentService = new TestAgentService(new FakeRunner(),
-			new FakeBrowserExecutor(), taskCenterService, auditService, memoryService);
-		coordinator = new AgentCoordinatorService(taskCenterService, modelRouterService,
-			plannerService, executorManager, testAgentService, auditService,
-			new AgentCapabilityResolver(agentManager), memoryService, executionRecordManager,
-			workspaceService, changeService, null, null, null, executionWorkspaceService);
-		taskCenterService.setAgentCoordinatorService(coordinator);
+			workspaceService, new ProcessGitCommandExecutor(commandExecutor), fixture.audit);
+	}
 
-		when(modelRouterService.route(any(TaskType.class))).thenReturn(
-			new ResolvedModel(TaskType.GENERAL, "openai", "OpenAI", "LLM", "gpt-4o", true));
-		when(plannerService.createPlan(any(PlanningRequest.class))).thenReturn(
-			PlanningResult.success("hermes", null,
-				new Plan("plan-1", 1, "goal", PlanStatus.DRAFT, List.of(), List.of(),
-					null, Instant.parse("2026-08-01T00:00:00Z"))));
-		when(planRunRepository.findRunIdByApproval(any())).thenReturn(null);
+	@AfterEach
+	void tearDown() {
+		if (fixture != null) {
+			fixture.close();
+		}
 	}
 
 	@Test
 	void shouldCommitApprovedChangeAndRecordGitHash() throws Exception {
 		TaskRecord task = createApprovedTask();
-		TaskRecord executed = taskCenterService.execute(task.getTaskId(), TaskType.TASK_ANALYSIS);
-		assertEquals(TaskStatus.COMPLETED, executed.getStatus());
+		fixture.awaitChangeSet(task.getTaskId());
+		String executionWorkspaceId = fixture.registerExecutionWorkspace(worktreeRepo, task.getTaskId());
 
 		ChangeSet change = changeService.getChangesByTask(task.getTaskId()).get(0);
 		changeService.startReview(change.getChangeId());
@@ -227,7 +187,7 @@ class CommitLifecycleIntegrationTest {
 			&& task.getTaskId().equals(event.taskId())));
 
 		// Timeline: Task -> Coding -> Change approved -> Commit.
-		TimelineService timelineService = new TimelineService(auditRepository, planRunRepository,
+		TimelineService timelineService = new TimelineService(auditRepository, fixture.runRepository,
 			new JobStore(), recordRepository, new TaskManager(), taskCenterService);
 		UnifiedTimeline timeline = timelineService.timeline(task.getTaskId());
 		assertEquals("TASK", timeline.scopeType());
@@ -239,34 +199,23 @@ class CommitLifecycleIntegrationTest {
 		assertTrue(eventTypes.contains("CHANGE_COMMITTED"), "missing committed: " + eventTypes);
 	}
 
-	private TaskRecord createApprovedTask() {
-		Plan plan = new Plan("plan-1", 1, "goal", PlanStatus.DRAFT, List.of(), List.of(),
-			null, Instant.parse("2026-08-01T00:00:00Z"));
-		PlanApprovalRequest approval = new PlanApprovalRequest("approval-1", "task-1", plan,
-			"hash", Instant.parse("2026-08-01T00:00:00Z"));
-		approval.approve("user-1", Instant.parse("2026-08-01T00:05:00Z"));
-		when(approvalService.create(any(), any())).thenReturn(approval);
-		when(approvalService.get("approval-1")).thenReturn(approval);
+	/** PHASE-1A：fake AiProviderClient 返回修改 a.txt 的合法 CodeChangeProposal。 */
+	private AiProviderClient fakeProvider() {
+		return (baseUrl, apiKey, model, systemPrompt, userPrompt) ->
+			"{\"summary\":\"fixture change\",\"changes\":[{\"operation\":\"replace_text\","
+				+ "\"path\":\"a.txt\",\"oldText\":\"one\\n\",\"newText\":\"one\\nchange\\n\"}]}";
+	}
 
+	private TaskRecord createApprovedTask() {
 		TaskRecord task = taskCenterService.createTask(new CreateTaskRequest(
 			"Implement login", "Append a line to a.txt", "Append a line to a.txt", "hermes",
 			"project-x", workspaceId));
-		TaskRecord approved = taskCenterService.getTask(task.getTaskId()).orElseThrow();
-		assertEquals(TaskStatus.APPROVED, approved.getStatus());
-		return approved;
+		taskCenterService.approve(task.getTaskId(), "reviewer");
+		return taskCenterService.getTask(task.getTaskId()).orElseThrow();
 	}
 
 	private List<EventRecord> events() {
 		return auditRepository.query(EventQuery.all());
-	}
-
-	private AgentDefinition agent(String name, String executor, List<String> capabilities) {
-		AgentDefinition definition = new AgentDefinition();
-		definition.setName(name);
-		definition.setVersion("1.0.0");
-		definition.setExecutor(executor);
-		definition.setCapabilities(capabilities);
-		return definition;
 	}
 
 	private Path executable(String name, String script) throws Exception {

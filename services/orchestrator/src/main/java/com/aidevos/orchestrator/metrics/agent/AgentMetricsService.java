@@ -102,6 +102,13 @@ public class AgentMetricsService {
 		Map<String, AgentAggregate> aggregates = seedAgents();
 		Map<String, String> taskAgent = taskToAgent(records);
 		for (ExecutionRecord record : records) {
+			// PHASE-1A-LEGACY-STACK-REMOVAL：TOOL_STEP / deterministic 操作记录
+			// （executorName=deterministic）不属于任何 agent 执行器——agent 指标只
+			// 统计 agent 执行器（structured-generation / codex / openclaw 等）的
+			// 执行；工具步骤由 ToolMetrics 单独统计，避免把 patch.apply 计入 coder。
+			if (isDeterministicRecord(record)) {
+				continue;
+			}
 			aggregate(agentName(record), aggregates).add(record);
 		}
 		applyRepairCounts(aggregates, taskAgent);
@@ -298,6 +305,10 @@ public class AgentMetricsService {
 
 	private boolean isFailed(ExecutionRecord record) {
 		return "FAILED".equalsIgnoreCase(record.getStatus());
+	}
+
+	private boolean isDeterministicRecord(ExecutionRecord record) {
+		return record != null && "deterministic".equals(record.getExecutorName());
 	}
 
 	private String agentName(ExecutionRecord record) {

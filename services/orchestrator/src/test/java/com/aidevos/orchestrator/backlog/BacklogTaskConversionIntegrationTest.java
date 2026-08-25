@@ -50,8 +50,7 @@ class BacklogTaskConversionIntegrationTest {
 		when(approvals.create(anyString(), eq(plan))).thenAnswer(invocation ->
 			new PlanApprovalRequest("approval-1", invocation.getArgument(0), plan, "hash", Instant.now()));
 		AuditService audit = new AuditService(new InMemoryAuditRepository());
-		TaskCenterService taskCenter = spy(new TaskCenterService(planner, approvals, planRuns,
-			null, audit, new InMemoryTaskRepository()));
+		TaskCenterService taskCenter = spy(new TaskCenterService(planner, approvals, planRuns, audit, new InMemoryTaskRepository()));
 		ProjectService projects = mock(ProjectService.class);
 		WorkspaceService workspaces = mock(WorkspaceService.class);
 		when(projects.getProject("project-1")).thenReturn(Optional.of(mock(Project.class)));
@@ -76,8 +75,6 @@ class BacklogTaskConversionIntegrationTest {
 		assertEquals(task.getTaskId(), result.backlogItem().getConvertedTaskId());
 		assertEquals(item.getBacklogItemId(), task.getSourceBacklogItemId());
 		verify(taskCenter, never()).approve(anyString(), anyString());
-		verify(taskCenter, never()).execute(anyString());
-		verify(taskCenter, never()).execute(anyString(), any());
 		verify(approvals, never()).approve(anyString(), anyString());
 	}
 
@@ -98,9 +95,7 @@ class BacklogTaskConversionIntegrationTest {
 			new ReplanValidator(validator), AuditService.noop(), snapshots, "v1");
 		PlanApprovalService approvals = spy(new PlanApprovalService(new PlanApprovalStore(),
 			validator, new ObjectMapper(), AuditService.noop()));
-		TaskCenterService taskCenter = spy(new TaskCenterService(planner, approvals,
-			new InMemoryPlanRunRepository(), null, AuditService.noop(),
-			new InMemoryTaskRepository()));
+		TaskCenterService taskCenter = spy(new TaskCenterService(planner, approvals, new InMemoryPlanRunRepository(), AuditService.noop(), new InMemoryTaskRepository()));
 		ProjectService projects = mock(ProjectService.class);
 		WorkspaceService workspaces = mock(WorkspaceService.class);
 		when(projects.getProject("project-1")).thenReturn(Optional.of(mock(Project.class)));
@@ -131,8 +126,6 @@ class BacklogTaskConversionIntegrationTest {
 		assertEquals(com.aidevos.orchestrator.approval.ApprovalStatus.PENDING,
 			approval.getStatus());
 		verify(taskCenter, never()).approve(anyString(), anyString());
-		verify(taskCenter, never()).execute(anyString());
-		verify(taskCenter, never()).execute(anyString(), any());
 		verify(approvals, never()).approve(anyString(), anyString());
 	}
 

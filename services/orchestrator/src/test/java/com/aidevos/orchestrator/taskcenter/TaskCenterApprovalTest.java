@@ -83,8 +83,7 @@ class TaskCenterApprovalTest {
 			approval.approve("alice", Instant.now());
 			return approval;
 		});
-		TaskCenterService service = new TaskCenterService(planner, approvals, runs, null,
-			AuditService.noop(), tasks, scheduler);
+		TaskCenterService service = new TaskCenterService(planner, approvals, runs, AuditService.noop(), tasks, scheduler);
 		return new Fixture(service, approvals, runs, scheduler, approval, plan);
 	}
 

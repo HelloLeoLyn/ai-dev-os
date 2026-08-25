@@ -258,14 +258,12 @@ class PostgresRepositoryIntegrationTest {
 		org.mockito.Mockito.when(planner.createPlan(org.mockito.ArgumentMatchers.any()))
 			.thenReturn(com.aidevos.orchestrator.planner.PlanningResult.failure("hermes", null,
 				List.of("analysis-only")));
-		TaskCenterService first = new TaskCenterService(planner, approvals, runs, null,
-			AuditService.noop(), repository);
+		TaskCenterService first = new TaskCenterService(planner, approvals, runs, AuditService.noop(), repository);
 		TaskRecord created = first.createTask(new CreateTaskRequest("Analyze JJX", "Inspect",
 			"Analyze", "hermes", "project-jjx", "workspace-jjx", ExecutionMode.READ_ONLY),
 			"/home/administrator/jjx");
 
-		TaskCenterService restarted = new TaskCenterService(planner, approvals, runs, null,
-			AuditService.noop(), new PostgresTaskRepository(jdbc));
+		TaskCenterService restarted = new TaskCenterService(planner, approvals, runs, AuditService.noop(), new PostgresTaskRepository(jdbc));
 		TaskRecord reloaded = restarted.getTask(created.getTaskId()).orElseThrow();
 
 		assertEquals("project-jjx", reloaded.getProjectId());

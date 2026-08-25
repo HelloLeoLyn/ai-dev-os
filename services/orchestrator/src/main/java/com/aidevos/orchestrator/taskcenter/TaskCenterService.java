@@ -9,7 +9,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.nio.charset.StandardCharsets;
 
-import com.aidevos.orchestrator.agentcoordinator.AgentCoordinatorService;
 import com.aidevos.orchestrator.approval.ApprovalStatus;
 import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.audit.EventType;
@@ -51,7 +50,6 @@ public class TaskCenterService {
 	private final PlanRunRepository planRunRepository;
 	private final AuditService auditService;
 	private final PlanScheduler planScheduler;
-	private AgentCoordinatorService agentCoordinatorService;
 	private AnalysisProjectionCoordinator analysisProjectionCoordinator;
 	private ExecutionCompletionHandoffService completionHandoff;
 	private DeliveryPipelineService deliveryPipelineService;
@@ -73,47 +71,33 @@ public class TaskCenterService {
 
 	public TaskCenterService(PlannerService plannerService,
 			PlanApprovalService approvalService, PlanRunRepository planRunRepository) {
-		this(plannerService, approvalService, planRunRepository, null, AuditService.noop(),
+		this(plannerService, approvalService, planRunRepository, AuditService.noop(),
 			new InMemoryTaskRepository(), null);
 	}
 
 	public TaskCenterService(PlannerService plannerService,
 			PlanApprovalService approvalService, PlanRunRepository planRunRepository,
-			@Lazy AgentCoordinatorService agentCoordinatorService, AuditService auditService) {
-		this(plannerService, approvalService, planRunRepository, agentCoordinatorService,
-			auditService, new InMemoryTaskRepository(), null);
+			AuditService auditService) {
+		this(plannerService, approvalService, planRunRepository, auditService,
+			new InMemoryTaskRepository(), null);
 	}
 
 	public TaskCenterService(PlannerService plannerService,
 			PlanApprovalService approvalService, PlanRunRepository planRunRepository,
-			@Lazy AgentCoordinatorService agentCoordinatorService, AuditService auditService,
-			TaskRepository repository) {
-		this(plannerService, approvalService, planRunRepository, agentCoordinatorService,
-			auditService, repository, null);
+			AuditService auditService, TaskRepository repository) {
+		this(plannerService, approvalService, planRunRepository, auditService, repository, null);
 	}
 
 	@Autowired
 	public TaskCenterService(PlannerService plannerService,
 			PlanApprovalService approvalService, PlanRunRepository planRunRepository,
-			@Lazy AgentCoordinatorService agentCoordinatorService, AuditService auditService,
-			TaskRepository repository, @Lazy PlanScheduler planScheduler) {
+			AuditService auditService, TaskRepository repository, @Lazy PlanScheduler planScheduler) {
 		this.plannerService = plannerService;
 		this.approvalService = approvalService;
 		this.planRunRepository = planRunRepository;
-		this.agentCoordinatorService = agentCoordinatorService;
 		this.auditService = auditService;
 		this.repository = repository;
 		this.planScheduler = planScheduler;
-	}
-
-	/**
-	 * Associates the agent coordinator used by the closed-loop execution entry.
-	 * Constructor injection is not possible because the coordinator also depends
-	 * on this service; Spring resolves the cycle through @Lazy and tests wire it
-	 * explicitly.
-	 */
-	public void setAgentCoordinatorService(AgentCoordinatorService agentCoordinatorService) {
-		this.agentCoordinatorService = agentCoordinatorService;
 	}
 
 	@Autowired(required = false)
@@ -212,45 +196,6 @@ public class TaskCenterService {
 			refresh(task);
 		}
 		return Optional.ofNullable(task);
-	}
-
-	/**
-	 * Closed-loop development entry: an APPROVED task runs through the agent
-	 * coordinator (collaboration plan -> coding -> testing) which updates the
-	 * task status, records executions and persists memory. The legacy plan-run
-	 * flow is untouched.
-	 */
-	public TaskRecord execute(String taskId) {
-		return execute(taskId, TaskType.GENERAL);
-	}
-
-	public TaskRecord execute(String taskId, TaskType taskType) {
-		TaskRecord task = repository.get(taskId);
-		if (task == null) {
-			throw new IllegalArgumentException("Task not found: " + taskId);
-		}
-		refresh(task);
-		if (task.getStatus() != TaskStatus.APPROVED) {
-			throw new IllegalArgumentException("Task is not approved: " + taskId);
-		}
-		TaskType type = taskType == null ? TaskType.GENERAL : taskType;
-		// V1-FINAL-CLOSEOUT：MODE_CONFLICT preflight——READ_ONLY + 明显写代码任务，
-		// 在进入 AI 执行前 fail closed，明确报 MODE_CONFLICT 而非 model/executor 错误。
-		if (task.getExecutionMode() == ExecutionMode.READ_ONLY
-				&& type == TaskType.CODE_GENERATION) {
-			throw new TaskModeConflictException(
-				"MODE_CONFLICT: READ_ONLY task cannot run CODE_GENERATION (write required). "
-					+ "Use READ_WRITE mode for code tasks.");
-		}
-		if (agentCoordinatorService == null) {
-			throw new IllegalStateException("Agent coordinator is not configured");
-		}
-		auditService.taskEvent(EventType.USER_OPERATION, taskId, task.getStatus().name(),
-			TaskStatus.RUNNING.name(), "Task execution started",
-			Map.of("taskType", type.name()));
-		agentCoordinatorService.createCollaborationPlan(taskId, type);
-		repository.save(task);
-		return task;
 	}
 
 	public List<TaskRecord> listTasksByProject(String projectId) {

@@ -6,6 +6,9 @@ import com.aidevos.orchestrator.audit.EventType;
 import com.aidevos.orchestrator.agent.AgentResolver;
 import com.aidevos.orchestrator.agent.ResolvedAgent;
 import com.aidevos.orchestrator.executor.AgentExecutor;
+import com.aidevos.orchestrator.execution.tool.ToolExecutionRequest;
+import com.aidevos.orchestrator.execution.tool.ToolExecutionResult;
+import com.aidevos.orchestrator.execution.tool.ToolExecutionService;
 import com.aidevos.orchestrator.modelregistry.ModelResolutionException;
 import com.aidevos.orchestrator.operation.DeterministicOperationExecutor;
 import com.aidevos.orchestrator.plan.StepExecutionType;
@@ -18,10 +21,12 @@ import com.aidevos.orchestrator.model.TaskDefinition;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.time.Instant;
 
 @Component
 public class ExecutionEngine {
@@ -35,6 +40,7 @@ public class ExecutionEngine {
 	private final ExecutionAttemptRepository attemptRepository;
 	private final DeterministicOperationExecutor deterministicExecutor;
 	private final ExecutionWorkspaceService executionWorkspaceService;
+	private volatile ToolExecutionService toolExecutionService;
 	private volatile com.aidevos.orchestrator.recovery.RecoveryCoordinator recoveryCoordinator;
 
 	public ExecutionEngine(AgentResolver agentResolver, ExecutionRecordManager executionRecordManager) {
@@ -79,6 +85,11 @@ public class ExecutionEngine {
 	@org.springframework.context.annotation.Lazy
 	public void setRecoveryCoordinator(com.aidevos.orchestrator.recovery.RecoveryCoordinator value) {
 		this.recoveryCoordinator = value;
+	}
+
+	@Autowired(required = false)
+	public void setToolExecutionService(ToolExecutionService service) {
+		this.toolExecutionService = service;
 	}
 
 	public ExecutionResult execute(TaskDefinition taskDefinition) {
@@ -249,6 +260,84 @@ public class ExecutionEngine {
 			// 禁止用 Workspace 状态承载整个 PlanRun 的失败。
 			executionWorkspaceService.markFailed(taskId, jobId, result.getMessage());
 		}
+	}
+
+	/**
+	 * PHASE-1A-CLOSURE：TOOL_STEP 的唯一业务执行+记录入口（调度层不得自行构造/保存
+	 * ExecutionRecord）。执行工具（含可重试失败循环）、构造并保存 ExecutionRecord、
+	 * 返回最终结果+重试快照，供 PlanScheduler 推进 StepRun/PlanRun 状态机。
+	 */
+	public ToolStepOutcome executeToolStep(ToolExecutionRequest request, ToolStepContext context,
+			int maxToolRetries) {
+		if (toolExecutionService == null) {
+			throw new IllegalStateException("Deterministic tool execution service unavailable");
+		}
+		ToolExecutionResult result = null;
+		List<ToolRetry> retries = new ArrayList<>();
+		for (int attemptNumber = 0; attemptNumber <= maxToolRetries; attemptNumber++) {
+			result = toolExecutionService.execute(request);
+			if (result.success() || !FailureClassifier.isRetryable(result.failureClass())) {
+				break;
+			}
+			retries.add(new ToolRetry(result.failureClass(), attemptNumber, result));
+		}
+		ExecutionRecord record = buildToolRecord(context, result);
+		executionRecordManager.save(record);
+		return new ToolStepOutcome(result, List.copyOf(retries), record.getId());
+	}
+
+	/**
+	 * PHASE-1A-CLOSURE：TOOL_STEP 记录构造（原 PlanScheduler.persistToolRecord 迁入）。
+	 * 字段语义与审计/诊断对齐：artifact 无（工具无产物文件）、errorCode=failureClass、
+	 * workspace=工具实际 workingDirectory、attempt/planRun/stepRun 关联完整。
+	 */
+	private ExecutionRecord buildToolRecord(ToolStepContext context, ToolExecutionResult result) {
+		ExecutionRecord record = new ExecutionRecord();
+		record.setId("tool-" + UUID.randomUUID());
+		record.setExecutionId(record.getId());
+		record.setTaskId(context.taskId());
+		record.setAgentName(context.agentName());
+		record.setExecutorName("deterministic");
+		record.setOperation(context.operation());
+		record.setStatus(result.success() ? "SUCCESS" : "FAILED");
+		record.setMessage(result.success() ? "Tool step succeeded" : "Tool step failed");
+		record.setOutput(result.output());
+		record.setExitCode(result.exitCode());
+		record.setErrorCode(result.failureClass() == null ? null : result.failureClass().name());
+		record.setErrorMessage(result.error());
+		record.setPlanRunId(context.planRunId());
+		record.setStepRunId(context.stepRunId());
+		record.setAttemptId(context.attemptId());
+		record.setWorkspace(context.workingDirectory());
+		record.setExecutionType("TOOL_STEP");
+		record.setValidationProfile(context.validationProfile());
+		Instant now = Instant.now();
+		record.setStartedAt(now.minusMillis(result.durationMs()));
+		record.setCompletedAt(now);
+		return record;
+	}
+
+	/**
+	 * PHASE-1A-CLOSURE：TOOL→AI 最小 handoff 的只读查询（原 PlanScheduler.resolveInputs
+	 * 直查 repository 的 fallback 迁入）。按 taskId+stepRunId 取 TOOL_STEP 记录 output
+	 * 作为 artifact content；无匹配时返回 null（调用方按 required 语义 fail-closed）。
+	 */
+	public ExecutionArtifact findToolOutputArtifact(String taskId, String stepRunId,
+			String artifactType, String artifactName) {
+		return executionRecordManager.getAll().stream()
+			.filter(record -> taskId.equals(record.getTaskId()))
+			.filter(record -> stepRunId.equals(record.getStepRunId()))
+			.filter(record -> record.getOutput() != null && !record.getOutput().isBlank())
+			.findFirst()
+			.map(record -> {
+				ExecutionArtifact fallback = new ExecutionArtifact();
+				fallback.setType(artifactType);
+				fallback.setName(artifactName);
+				fallback.setMediaType("text/plain");
+				fallback.setContent(record.getOutput());
+				return fallback;
+			})
+			.orElse(null);
 	}
 
 	private ExecutionContext operationContext(TaskDefinition taskDefinition, String jobId, String executionId) {
@@ -453,7 +542,9 @@ public class ExecutionEngine {
 		record.setStepRunId(taskMetadataString(taskDefinition, "stepRunId"));
 		String metadataAttemptId = taskMetadataString(taskDefinition, "attemptId");
 		record.setAttemptId(metadataAttemptId != null ? metadataAttemptId : attempt.getId());
-		record.setWorkspace(metadataString(result, "workspace"));
+		String resultWorkspace = metadataString(result, "workspace");
+		record.setWorkspace(resultWorkspace != null ? resultWorkspace
+			: (context == null ? null : context.getWorkspace()));
 		record.setSandbox(metadataString(result, "sandbox"));
 		record.setApprovalId(result.getApprovalId() != null ? result.getApprovalId()
 			: contextMetadataString(context, "approvalId"));

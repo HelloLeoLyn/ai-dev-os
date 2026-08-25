@@ -88,9 +88,13 @@ import com.aidevos.orchestrator.timeline.TimelineEventDTO;
 import com.aidevos.orchestrator.timeline.TimelineService;
 import com.aidevos.orchestrator.timeline.UnifiedTimeline;
 import com.aidevos.orchestrator.workspace.InMemoryWorkspaceRepository;
+import com.aidevos.orchestrator.validationplan.AiProviderClient;
+import com.aidevos.orchestrator.workspace.Workspace;
+import com.aidevos.orchestrator.workspace.WorkspaceStatus;
 import com.aidevos.orchestrator.workspace.WorkspaceService;
 import com.aidevos.orchestrator.workspace.git.ProcessGitCommandExecutor;
 import com.aidevos.orchestrator.testfixture.ExecutionWorkspaceTestFixture;
+import com.aidevos.orchestrator.testfixture.CanonicalPipelineFixture;
 import com.aidevos.orchestrator.testfixture.ExecutionAwareWorkspaceRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -116,6 +120,10 @@ class CiLifecycleIntegrationTest {
 	Path tempDir;
 
 	private Path repo;
+	private InMemoryExecutionRecordRepository recordRepository;
+	private ExecutionWorkspaceService executionWorkspaceService;
+	private ExecutionAwareWorkspaceRepository worktreeRepo;
+	private CanonicalPipelineFixture fixture;
 	private Path bare;
 	private TaskCenterService taskCenterService;
 	private AgentCoordinatorService coordinator;
@@ -146,10 +154,18 @@ class CiLifecycleIntegrationTest {
 		git(repo, "commit", "-m", "init");
 
 		CommandExecutor commandExecutor = new CommandExecutor();
-		WorkspaceService workspaceService = new WorkspaceService(new ExecutionAwareWorkspaceRepository(tempDir.resolve("execution-workspaces")),
+		worktreeRepo = new ExecutionAwareWorkspaceRepository(tempDir.resolve("execution-workspaces"));
+		WorkspaceService workspaceService = new WorkspaceService(worktreeRepo,
+			new ProcessGitCommandExecutor(commandExecutor));
+		InMemoryWorkspaceRepository sourceWorkspaceRepo = new InMemoryWorkspaceRepository();
+		WorkspaceService sourceWorkspaceService = new WorkspaceService(sourceWorkspaceRepo,
 			new ProcessGitCommandExecutor(commandExecutor));
 		ExecutionWorkspaceService executionWorkspaceService = ExecutionWorkspaceTestFixture.service(workspaceService, tempDir);
 		workspaceId = workspaceService.createWorkspace("project-x", repo.toString()).getWorkspaceId();
+		Workspace registeredSource = workspaceService.getWorkspace(workspaceId).orElseThrow();
+		sourceWorkspaceRepo.save(new Workspace(workspaceId, registeredSource.getProjectId(),
+			registeredSource.getPath(), registeredSource.getBranch(), WorkspaceStatus.READY,
+			registeredSource.getCreatedAt(), registeredSource.getUpdatedAt()));
 
 		CodexProperties codexProperties = new CodexProperties();
 		codexProperties.setExecutable(executable("codex",
@@ -169,67 +185,35 @@ class CiLifecycleIntegrationTest {
 				schemaProvider), new UntrackedArtifactCollector(limiter, 100_000),
 			null, ModelTestSupport.defaultResolver());
 
-		PlannerService plannerService = mock(PlannerService.class);
-		approvalService = mock(PlanApprovalService.class);
-		planRunRepository = mock(PlanRunRepository.class);
-		ModelRouterService modelRouterService = mock(ModelRouterService.class);
-
-		AgentManager agentManager = new AgentManager();
-		agentManager.register(agent("planner", "mock", List.of("planning", "analysis")));
-		agentManager.register(agent("coder", "codex", List.of("coding", "git")));
-		agentManager.register(agent("tester", "mock", List.of("testing", "browser")));
-		agentManager.register(agent("browser-agent", "mock", List.of("browser")));
-		ExecutorManager executorManager = new ExecutorManager(agentManager,
-			new ExecutorRegistry(List.of(new MockAgentExecutor(), codexExecutor)));
-
-		auditRepository = new InMemoryAuditRepository();
-		AuditService auditService = new AuditService(auditRepository);
-		MemoryService memoryService = new MemoryService(new InMemoryMemoryRepository());
-		InMemoryExecutionRecordRepository recordRepository = new InMemoryExecutionRecordRepository();
-		ExecutionRecordManager executionRecordManager = new ExecutionRecordManager(
-			recordRepository, auditService);
-
-		changeService = new ChangeService(new InMemoryChangeRepository(), workspaceService,
-			auditService);
+				fixture = new CanonicalPipelineFixture(tempDir, sourceWorkspaceService, workspaceService, codexExecutor,
+			fakeProvider(), new FakeRunner(), new FakeBrowserExecutor(), "gpt-4o");
+		taskCenterService = fixture.tasks;
+		auditRepository = fixture.auditRepository;
+		recordRepository = fixture.recordRepository;
+		executionWorkspaceService = fixture.executionWorkspaces;
+		changeService = fixture.changes;
 		commitService = new CommitService(new InMemoryCommitRepository(), changeService,
-			workspaceService, new ProcessGitCommandExecutor(commandExecutor), auditService);
+			workspaceService, new ProcessGitCommandExecutor(commandExecutor), fixture.audit);
 		remoteGitService = new RemoteGitService(new InMemoryRemoteRepository(), commitService,
-			workspaceService, new ProcessGitCommandExecutor(commandExecutor), auditService);
+			workspaceService, new ProcessGitCommandExecutor(commandExecutor), fixture.audit);
 		pullRequestService = new PullRequestService(new InMemoryPullRequestRepository(),
 			commitService, remoteGitService, new MockPullRequestProvider(),
-			new GitProviderProperties(), auditService);
-		taskCenterService = new TaskCenterService(plannerService, approvalService,
-			planRunRepository);
-		TestAgentService testAgentService = new TestAgentService(new FakeRunner(),
-			new FakeBrowserExecutor(), taskCenterService, auditService, memoryService);
-		coordinator = new AgentCoordinatorService(taskCenterService, modelRouterService,
-			plannerService, executorManager, testAgentService, auditService,
-			new AgentCapabilityResolver(agentManager), memoryService, executionRecordManager,
-			workspaceService, changeService, null, null, null, executionWorkspaceService);
-		taskCenterService.setAgentCoordinatorService(coordinator);
-
-		mockCiProvider = new MockCiProvider();
-		repairCoordinator = new RepairCoordinator(taskCenterService, testAgentService,
-			plannerService, codexExecutor, workspaceService, memoryService, auditService,
+			new GitProviderProperties(), fixture.audit);
+		repairCoordinator = new RepairCoordinator(taskCenterService, fixture.testAgentService,
+			fixture.planners, codexExecutor, workspaceService, fixture.memoryService, fixture.audit,
 			changeService);
-		ciService = new CiService(new InMemoryCiRepository(), mockCiProvider,
+		mockCiProvider = new MockCiProvider();
+				ciService = new CiService(new InMemoryCiRepository(), mockCiProvider,
 			new CiProviderProperties(), pullRequestService, commitService, repairCoordinator,
-			new CiFailureAnalyzer(workspaceService, changeService), auditService);
+			new CiFailureAnalyzer(workspaceService, changeService), fixture.audit);
 
-		when(modelRouterService.route(any(TaskType.class))).thenReturn(
-			new ResolvedModel(TaskType.GENERAL, "openai", "OpenAI", "LLM", "gpt-4o", true));
-		when(plannerService.createPlan(any(PlanningRequest.class))).thenReturn(
-			PlanningResult.success("hermes", null,
-				new Plan("plan-1", 1, "goal", PlanStatus.DRAFT, List.of(), List.of(),
-					null, Instant.parse("2026-08-01T00:00:00Z"))));
-		when(planRunRepository.findRunIdByApproval(any())).thenReturn(null);
 	}
 
 	@Test
 	void shouldCheckCiAndReachSuccessAfterPullRequestCreated() throws Exception {
 		TaskRecord task = createApprovedTask();
-		TaskRecord executed = taskCenterService.execute(task.getTaskId(), TaskType.TASK_ANALYSIS);
-		assertEquals(TaskStatus.COMPLETED, executed.getStatus());
+		fixture.awaitChangeSet(task.getTaskId());
+		String executionWorkspaceId = fixture.registerExecutionWorkspace(worktreeRepo, task.getTaskId());
 		CommitRecord commit = commitAndPush(task.getTaskId());
 		PullRequestRecord pullRequest = pullRequestService.createPullRequest(
 			commit.getCommitId(), null);
@@ -256,7 +240,7 @@ class CiLifecycleIntegrationTest {
 		assertTrue(events().stream().anyMatch(event -> event.type() == EventType.CI_SUCCESS
 			&& task.getTaskId().equals(event.taskId())));
 
-		TimelineService timelineService = new TimelineService(auditRepository, planRunRepository,
+		TimelineService timelineService = new TimelineService(auditRepository, fixture.runRepository,
 			new JobStore(), new InMemoryExecutionRecordRepository(), new TaskManager(),
 			taskCenterService);
 		UnifiedTimeline timeline = timelineService.timeline(task.getTaskId());
@@ -271,8 +255,8 @@ class CiLifecycleIntegrationTest {
 	@Test
 	void shouldMarkFailedAndRepairFromCiFailure() throws Exception {
 		TaskRecord task = createApprovedTask();
-		TaskRecord executed = taskCenterService.execute(task.getTaskId(), TaskType.TASK_ANALYSIS);
-		assertEquals(TaskStatus.COMPLETED, executed.getStatus());
+		fixture.awaitChangeSet(task.getTaskId());
+		String executionWorkspaceId = fixture.registerExecutionWorkspace(worktreeRepo, task.getTaskId());
 		CommitRecord commit = commitAndPush(task.getTaskId());
 		PullRequestRecord pullRequest = pullRequestService.createPullRequest(
 			commit.getCommitId(), null);
@@ -291,7 +275,7 @@ class CiLifecycleIntegrationTest {
 		FailureContext context = repairCoordinator.getFailureContext(task.getTaskId())
 			.orElseThrow();
 		assertEquals(task.getTaskId(), context.taskId());
-		assertEquals(workspaceId, context.workspaceId());
+		assertEquals(executionWorkspaceId, context.workspaceId());
 		assertEquals("https://mock.dev/ci/pipeline-" + pullRequest.getPullRequestId(),
 			context.testReport());
 		assertEquals("CI_FAILURE", context.sourceType());
@@ -321,7 +305,7 @@ class CiLifecycleIntegrationTest {
 			repaired.getStatus());
 
 		// Timeline: CI_FAILED -> REPAIR_STARTED -> REPAIR_SUCCESS.
-		TimelineService timelineService = new TimelineService(auditRepository, planRunRepository,
+		TimelineService timelineService = new TimelineService(auditRepository, fixture.runRepository,
 			new JobStore(), new InMemoryExecutionRecordRepository(), new TaskManager(),
 			taskCenterService);
 		UnifiedTimeline timeline = timelineService.timeline(task.getTaskId());
@@ -343,20 +327,20 @@ class CiLifecycleIntegrationTest {
 		return commit;
 	}
 
-	private TaskRecord createApprovedTask() {
-		Plan plan = new Plan("plan-1", 1, "goal", PlanStatus.DRAFT, List.of(), List.of(),
-			null, Instant.parse("2026-08-01T00:00:00Z"));
-		PlanApprovalRequest approval = new PlanApprovalRequest("approval-1", "task-1", plan,
-			"hash", Instant.parse("2026-08-01T00:00:00Z"));
-		approval.approve("user-1", Instant.parse("2026-08-01T00:05:00Z"));
-		when(approvalService.create(any(), any())).thenReturn(approval);
-		when(approvalService.get("approval-1")).thenReturn(approval);
+	/** PHASE-1A：fake AiProviderClient 返回修改 a.txt 的合法 CodeChangeProposal。 */
+	private AiProviderClient fakeProvider() {
+		return (baseUrl, apiKey, model, systemPrompt, userPrompt) ->
+			"{\"summary\":\"fixture change\",\"changes\":[{\"operation\":\"replace_text\","
+				+ "\"path\":\"a.txt\",\"oldText\":\"one\\n\",\"newText\":\"one\\nchange\\n\"}]}";
+	}
 
+	private TaskRecord createApprovedTask() {
 		TaskRecord task = taskCenterService.createTask(new CreateTaskRequest(
 			"Implement login", "Append a line to a.txt", "Append a line to a.txt", "hermes",
 			"project-x", workspaceId));
+		taskCenterService.approve(task.getTaskId(), "reviewer");
 		TaskRecord approved = taskCenterService.getTask(task.getTaskId()).orElseThrow();
-		assertEquals(TaskStatus.APPROVED, approved.getStatus());
+		assertEquals(TaskStatus.RUNNING, approved.getStatus());
 		return approved;
 	}
 

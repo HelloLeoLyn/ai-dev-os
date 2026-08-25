@@ -4,12 +4,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
-import com.aidevos.orchestrator.agentcoordinator.AgentCoordinatorService;
 import com.aidevos.orchestrator.approval.ApprovalStatus;
 import com.aidevos.orchestrator.audit.AuditService;
-import com.aidevos.orchestrator.audit.InMemoryAuditRepository;
 import com.aidevos.orchestrator.change.ExecutionCompletionHandoffService;
-import com.aidevos.orchestrator.modelrouter.TaskType;
 import com.aidevos.orchestrator.plan.Plan;
 import com.aidevos.orchestrator.plan.PlanStatus;
 import com.aidevos.orchestrator.plan.approval.PlanApprovalRequest;
@@ -30,8 +27,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -174,7 +169,7 @@ class TaskCenterServiceTest {
 	void shouldPersistTasksAcrossServiceInstancesAndCarryPlanningContext() {
 		InMemoryTaskRepository repository = new InMemoryTaskRepository();
 		service = new TaskCenterService(plannerService, approvalService, planRunRepository,
-			null, AuditService.noop(), repository);
+			AuditService.noop(), repository);
 		when(plannerService.createPlan(any()))
 			.thenReturn(PlanningResult.failure("hermes", null, List.of("PLANNED_READ_ONLY")));
 
@@ -182,7 +177,7 @@ class TaskCenterServiceTest {
 			"Analyze project", "hermes", "project-1", "workspace-1",
 			ExecutionMode.READ_ONLY), "/repo/jjx");
 		TaskCenterService restarted = new TaskCenterService(plannerService, approvalService,
-			planRunRepository, null, AuditService.noop(), repository);
+			planRunRepository, AuditService.noop(), repository);
 
 		TaskRecord reloaded = restarted.getTask(created.getTaskId()).orElseThrow();
 		assertEquals("project-1", reloaded.getProjectId());
@@ -270,60 +265,6 @@ class TaskCenterServiceTest {
 	}
 
 	@Test
-	void shouldExecuteApprovedTaskThroughAgentCoordinator() {
-		AgentCoordinatorService coordinator = mock(AgentCoordinatorService.class);
-		service = new TaskCenterService(plannerService, approvalService, planRunRepository,
-			coordinator, new AuditService(new InMemoryAuditRepository()));
-		when(plannerService.createPlan(any()))
-			.thenReturn(PlanningResult.success("hermes", null, PLAN));
-		PlanApprovalRequest approval = new PlanApprovalRequest("approval-1", "task-1", PLAN,
-			"hash", Instant.parse("2026-08-01T00:00:00Z"));
-		approval.approve("user-1", Instant.parse("2026-08-01T00:05:00Z"));
-		when(approvalService.create(any(), any())).thenReturn(approval);
-		when(approvalService.get("approval-1")).thenReturn(approval);
-		when(planRunRepository.findRunIdByApproval("approval-1")).thenReturn(null);
-
-		TaskRecord task = service.createTask(new CreateTaskRequest(
-			"Implement login", null, "Goal", null, "default"));
-		TaskRecord approved = service.getTask(task.getTaskId()).orElseThrow();
-		assertEquals(TaskStatus.APPROVED, approved.getStatus());
-
-		TaskRecord executed = service.execute(task.getTaskId(), TaskType.CODE_GENERATION);
-
-		assertEquals(TaskStatus.APPROVED, executed.getStatus());
-		verify(coordinator).createCollaborationPlan(task.getTaskId(), TaskType.CODE_GENERATION);
-	}
-
-	@Test
-	void shouldRejectExecuteWhenTaskIsNotApproved() {
-		AgentCoordinatorService coordinator = mock(AgentCoordinatorService.class);
-		service = new TaskCenterService(plannerService, approvalService, planRunRepository,
-			coordinator, new AuditService(new InMemoryAuditRepository()));
-		when(plannerService.createPlan(any()))
-			.thenReturn(PlanningResult.success("hermes", null, PLAN));
-		when(approvalService.create(any(), any())).thenReturn(
-			new PlanApprovalRequest("approval-1", "task-1", PLAN, "hash",
-				Instant.parse("2026-08-01T00:00:00Z")));
-		when(planRunRepository.findRunIdByApproval("approval-1")).thenReturn(null);
-
-		TaskRecord task = service.createTask(new CreateTaskRequest(
-			"Implement login", null, "Goal", null, "default"));
-		assertEquals(TaskStatus.PLANNING, task.getStatus());
-
-		assertThrows(IllegalArgumentException.class,
-			() -> service.execute(task.getTaskId()));
-	}
-
-	@Test
-	void shouldRejectExecuteForUnknownTask() {
-		AgentCoordinatorService coordinator = mock(AgentCoordinatorService.class);
-		service = new TaskCenterService(plannerService, approvalService, planRunRepository,
-			coordinator, new AuditService(new InMemoryAuditRepository()));
-
-		assertThrows(IllegalArgumentException.class, () -> service.execute("missing"));
-	}
-
-	@Test
 	void failedTaskRecoversToSuccessWhenPlanRunSucceedsAndTriggersHandoff() {
 		// V1 Final Gate：FAILED Task + PlanRun SUCCESS（retry 恢复成功）
 		// → refresh() → Task SUCCESS → completionHandoff 被触发（ChangeSet 生成）
@@ -359,10 +300,9 @@ class TaskCenterServiceTest {
 
 	// ==================== V1-FINAL-CLOSEOUT ====================
 
-	private TaskCenterService fullService(AgentCoordinatorService coordinator,
-			TaskRepository repository) {
+	private TaskCenterService fullService(TaskRepository repository) {
 		return new TaskCenterService(plannerService, approvalService, planRunRepository,
-			coordinator, AuditService.noop(), repository);
+			AuditService.noop(), repository);
 	}
 
 	private TaskRecord approvedReadOnlyTask(String taskId, TaskRepository repository) {
@@ -373,39 +313,13 @@ class TaskCenterServiceTest {
 		return task;
 	}
 
-	/** 1. READ_ONLY + 明确写任务 → MODE_CONFLICT（fail closed，不进入执行） */
-	@Test
-	void readOnlyCodeGenerationTaskFailsClosedWithModeConflict() {
-		InMemoryTaskRepository repository = new InMemoryTaskRepository();
-		AgentCoordinatorService coordinator = mock(AgentCoordinatorService.class);
-		TaskCenterService svc = fullService(coordinator, repository);
-		approvedReadOnlyTask("task-ro", repository);
-
-		TaskModeConflictException ex = assertThrows(TaskModeConflictException.class,
-			() -> svc.execute("task-ro", TaskType.CODE_GENERATION));
-		assertTrue(ex.getMessage().contains("MODE_CONFLICT"));
-		verify(coordinator, never()).createCollaborationPlan(any(), any());
-	}
-
-	/** 2. 正常 READ_ONLY 分析任务 → 不触发 MODE_CONFLICT，正常进入执行 */
-	@Test
-	void readOnlyAnalysisTaskDoesNotTriggerModeConflict() {
-		InMemoryTaskRepository repository = new InMemoryTaskRepository();
-		AgentCoordinatorService coordinator = mock(AgentCoordinatorService.class);
-		TaskCenterService svc = fullService(coordinator, repository);
-		approvedReadOnlyTask("task-an", repository);
-
-		svc.execute("task-an", TaskType.TASK_ANALYSIS);
-
-		verify(coordinator, times(1)).createCollaborationPlan("task-an", TaskType.TASK_ANALYSIS);
-	}
+	/** 1. READ_ONLY + 明确写任务 → MODE_CONFLICT 由 Plan 层 enforce（execute() 已随 CollaborationPlan 移除） */
 
 	/** 3. RUNNING Task → Cancel → CANCELLED 且已有 PlanRun ABORTED（不再推进） */
 	@Test
 	void cancelRunningTaskMovesToCancelledAndAbortsPlanRun() {
 		InMemoryTaskRepository repository = new InMemoryTaskRepository();
-		AgentCoordinatorService coordinator = mock(AgentCoordinatorService.class);
-		TaskCenterService svc = fullService(coordinator, repository);
+		TaskCenterService svc = fullService(repository);
 		TaskRecord task = approvedReadOnlyTask("task-c1", repository);
 		task.setPlanRunId("run-1");
 		task.markRunning();
@@ -426,8 +340,7 @@ class TaskCenterServiceTest {
 	@Test
 	void cancelIsIdempotent() {
 		InMemoryTaskRepository repository = new InMemoryTaskRepository();
-		AgentCoordinatorService coordinator = mock(AgentCoordinatorService.class);
-		TaskCenterService svc = fullService(coordinator, repository);
+		TaskCenterService svc = fullService(repository);
 		TaskRecord task = approvedReadOnlyTask("task-c2", repository);
 		task.markRunning();
 		repository.save(task);

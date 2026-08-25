@@ -1,26 +1,24 @@
 package com.aidevos.orchestrator.execution.system;
 
-import java.time.Instant;
 import java.util.Map;
-import java.util.UUID;
 
-import com.aidevos.orchestrator.execution.ExecutionRecordRepository;
-import com.aidevos.orchestrator.model.ExecutionRecord;
+import com.aidevos.orchestrator.audit.AuditService;
+import com.aidevos.orchestrator.audit.EventType;
 import org.springframework.stereotype.Component;
 
 /**
- * Real system bookkeeping: persists a deterministic ExecutionRecord that
- * summarizes the run (task / plan-run / step / attempt correlation) with the
- * "system" executor and the SYSTEM_STEP execution type. No agent or LLM is
- * involved; the record id is returned for step correlation.
+ * Real system bookkeeping (PHASE-1A)：SYSTEM_STEP 只做审计，不再生成业务
+ * ExecutionRecord——ExecutionRecord 的唯一业务写入者是 ExecutionEngine。
+ * 审计事件携带 task / plan-run / step / attempt 关联信息；不再返回 recordId，
+ * step 生命周期由 PlanScheduler 自行持久化（StepAttempt / StepRun）。
  */
 @Component
 public class RunBookkeepingExecutor implements SystemActionExecutor {
 
-	private final ExecutionRecordRepository recordRepository;
+	private final AuditService auditService;
 
-	public RunBookkeepingExecutor(ExecutionRecordRepository recordRepository) {
-		this.recordRepository = recordRepository;
+	public RunBookkeepingExecutor(AuditService auditService) {
+		this.auditService = auditService;
 	}
 
 	@Override
@@ -30,26 +28,17 @@ public class RunBookkeepingExecutor implements SystemActionExecutor {
 
 	@Override
 	public SystemActionResult execute(SystemActionContext context) {
-		String id = "system-" + UUID.randomUUID();
-		Instant now = Instant.now();
-		ExecutionRecord record = new ExecutionRecord();
-		record.setId(id);
-		record.setExecutionId(id);
-		record.setTaskId(context.taskId());
-		record.setAgentName("system");
-		record.setExecutorName("system");
-		record.setOperation("bookkeeping");
-		record.setStatus("SUCCESS");
-		record.setMessage("Run bookkeeping recorded");
-		record.setOutput("bookkeeping:" + context.planRunId() + ":" + context.taskId());
-		record.setPlanRunId(context.planRunId());
-		record.setStepRunId(context.stepRunId());
-		record.setAttemptId(context.attemptId());
-		record.setWorkspace(context.workspacePath());
-		record.setExecutionType("SYSTEM_STEP");
-		record.setStartedAt(now);
-		record.setCompletedAt(now);
-		recordRepository.save(record);
-		return new SystemActionResult(true, "Run bookkeeping recorded", Map.of("recordId", id));
+		auditService.taskEvent(EventType.USER_OPERATION, context.taskId(), null, null,
+			"Run bookkeeping recorded",
+			Map.of("planRunId", nullToEmpty(context.planRunId()),
+				"stepRunId", nullToEmpty(context.stepRunId()),
+				"attemptId", nullToEmpty(context.attemptId()),
+				"workspace", nullToEmpty(context.workspacePath()),
+				"executionType", "SYSTEM_STEP"));
+		return new SystemActionResult(true, "Run bookkeeping recorded", Map.of());
+	}
+
+	private String nullToEmpty(String value) {
+		return value == null ? "" : value;
 	}
 }

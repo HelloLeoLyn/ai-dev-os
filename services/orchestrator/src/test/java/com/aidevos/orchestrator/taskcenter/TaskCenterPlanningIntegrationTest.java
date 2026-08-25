@@ -52,8 +52,7 @@ class TaskCenterPlanningIntegrationTest {
 			new ReplanValidator(validator), audit, snapshots, "v1");
 		PlanApprovalService approvals = new PlanApprovalService(new PlanApprovalStore(), validator,
 			new ObjectMapper(), audit);
-		TaskCenterService tasks = new TaskCenterService(planners, approvals,
-			new InMemoryPlanRunRepository(), null, audit, new InMemoryTaskRepository());
+		TaskCenterService tasks = new TaskCenterService(planners, approvals, new InMemoryPlanRunRepository(), audit, new InMemoryTaskRepository());
 
 		TaskRecord task = tasks.createTask(new CreateTaskRequest("Analyze JJX", "Read only analysis",
 			"Analyze the current project", "hermes", "project-1", "workspace-1",

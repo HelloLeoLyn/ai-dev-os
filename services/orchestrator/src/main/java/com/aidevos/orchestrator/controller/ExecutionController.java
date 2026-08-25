@@ -1,64 +1,33 @@
 package com.aidevos.orchestrator.controller;
 
-import com.aidevos.orchestrator.execution.ExecutionEngine;
-import com.aidevos.orchestrator.execution.ExecutionResult;
-import com.aidevos.orchestrator.common.exception.ResourceNotFoundException;
-import com.aidevos.orchestrator.modelrouter.TaskType;
-import com.aidevos.orchestrator.model.TaskDefinition;
-import com.aidevos.orchestrator.task.TaskManager;
-import com.aidevos.orchestrator.taskcenter.TaskCenterService;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspacePromotionService;
 import com.aidevos.orchestrator.execution.workspace.PromotionException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * Execution workspace review / promote / reject for the canonical pipeline.
+ *
+ * PHASE-1A：POST /{id}/execute（legacy CollaborationPlan / TaskManager 直跑入口）
+ * 已删除——正式 Task 只能经 TaskController → TaskCenterService → PlanScheduler →
+ * JobWorker → ExecutionEngine 主链执行，不再提供旁路执行入口。
+ */
 @RestController
 @RequestMapping("/api/tasks")
 public class ExecutionController {
 
-	private final TaskManager taskManager;
-	private final ExecutionEngine executionEngine;
-	private final TaskCenterService taskCenterService;
 	private final ExecutionWorkspaceService executionWorkspaceService;
 	private final ExecutionWorkspacePromotionService promotionService;
 
-	public ExecutionController(TaskManager taskManager, ExecutionEngine executionEngine) {
-		this(taskManager, executionEngine, null, null, null);
-	}
-
-	public ExecutionController(TaskManager taskManager, ExecutionEngine executionEngine,
-			TaskCenterService taskCenterService) {
-		this(taskManager, executionEngine, taskCenterService, null, null);
-	}
-
 	@Autowired
-	public ExecutionController(TaskManager taskManager, ExecutionEngine executionEngine,
-			TaskCenterService taskCenterService, ExecutionWorkspaceService executionWorkspaceService,
+	public ExecutionController(ExecutionWorkspaceService executionWorkspaceService,
 			ExecutionWorkspacePromotionService promotionService) {
-		this.taskManager = taskManager;
-		this.executionEngine = executionEngine;
-		this.taskCenterService = taskCenterService;
 		this.executionWorkspaceService = executionWorkspaceService;
 		this.promotionService = promotionService;
-	}
-
-	@PostMapping("/{id}/execute")
-	public ResponseEntity<?> execute(@PathVariable String id,
-			@RequestParam(required = false) String taskType) {
-		if (taskCenterService != null && taskCenterService.getTask(id).isPresent()) {
-			return ResponseEntity.ok(taskCenterService.execute(id, TaskType.from(taskType)));
-		}
-		TaskDefinition taskDefinition = taskManager.getTask(id);
-		if (taskDefinition == null) {
-			throw new ResourceNotFoundException("Task", id);
-		}
-		return ResponseEntity.ok(executionEngine.execute(taskDefinition));
 	}
 
 	@org.springframework.web.bind.annotation.GetMapping("/{id}/execution-workspace")

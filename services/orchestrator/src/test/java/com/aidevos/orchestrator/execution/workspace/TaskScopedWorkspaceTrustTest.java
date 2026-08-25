@@ -56,9 +56,7 @@ class TaskScopedWorkspaceTrustTest {
 		when(git.status(anyString())).thenReturn(new GitStatus("main", 0, 0, 0));
 		projectService = new ProjectService(new InMemoryProjectRepository(), AuditService.noop(), git);
 		workspaceService = new WorkspaceService(new InMemoryWorkspaceRepository(), git);
-		taskCenterService = new TaskCenterService(mock(PlannerService.class),
-			mock(PlanApprovalService.class), mock(PlanRunRepository.class), null,
-			AuditService.noop(), new InMemoryTaskRepository());
+		taskCenterService = new TaskCenterService(mock(PlannerService.class), mock(PlanApprovalService.class), mock(PlanRunRepository.class), AuditService.noop(), new InMemoryTaskRepository());
 		Path staticRoot = Files.createDirectory(tempDir.resolve("static-root"));
 		properties = new CodingWorkspaceProperties();
 		properties.setAllowedRoots(List.of(staticRoot.toString()));
