@@ -1,6 +1,7 @@
 package com.aidevos.orchestrator.execution.workspace;
 
 import com.aidevos.orchestrator.execution.ExecutionContext;
+import com.aidevos.orchestrator.execution.ExecutionResult;
 import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.executor.command.CommandExecutor;
 import com.aidevos.orchestrator.executor.command.CommandOptions;
@@ -104,6 +105,32 @@ public class ExecutionWorkspaceService {
 
     public synchronized void markFailed(String taskId, String jobId, String reason) {
         markTerminal(taskId, jobId, ExecutionWorkspaceStatus.FAILED, reason == null ? "execution failed" : reason);
+    }
+
+    /**
+     * FAILURE-DIAGNOSTICS-V1：判断一次执行失败是否属于 Workspace 准备类失败
+     * （创建/校验/trust/worktree/分支/base revision）。只有这类失败才允许把
+     * ExecutionWorkspace 标记为 FAILED；AI/Patch/Compile 等下游失败不得污染
+     * Workspace 状态（未写入保持 READY，已写入保持可审查状态）。
+     */
+    public static boolean isWorkspacePreparationFailure(ExecutionResult result) {
+        if (result == null) {
+            return false;
+        }
+        String message = (result.getMessage() == null ? "" : result.getMessage());
+        Object errorCode = result.getMetadata() == null ? null : result.getMetadata().get("errorCode");
+        Object exceptionType = result.getMetadata() == null ? null : result.getMetadata().get("exceptionType");
+        String combined = (message + " " + (errorCode == null ? "" : errorCode)
+            + " " + (exceptionType == null ? "" : exceptionType)).toLowerCase();
+        return combined.contains("execution workspace")
+            || combined.contains("worktree")
+            || combined.contains("workspace required")
+            || combined.contains("workspace validation failed")
+            || combined.contains("workspace is not recoverable")
+            || combined.contains("workspace path collision")
+            || combined.contains("trusted execution branch")
+            || combined.contains("no committed head")
+            || combined.contains("base revision");
     }
 
     private void markTerminal(String taskId, String jobId, ExecutionWorkspaceStatus status, String reason) {

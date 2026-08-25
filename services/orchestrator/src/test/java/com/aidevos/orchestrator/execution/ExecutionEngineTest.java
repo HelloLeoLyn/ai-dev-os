@@ -12,6 +12,7 @@ import com.aidevos.orchestrator.model.AgentDefinition;
 import com.aidevos.orchestrator.model.ExecutionRecord;
 import com.aidevos.orchestrator.model.TaskDefinition;
 import com.aidevos.orchestrator.plan.StepExecutionType;
+import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -288,5 +289,59 @@ class ExecutionEngineTest {
 		ExecutionContext getContext() {
 			return context;
 		}
+	}
+
+	// ==================== FAILURE-DIAGNOSTICS-V1：Workspace 状态不被下游失败污染 ====================
+
+	@Test
+	void downstreamExecutorFailureDoesNotMarkWorkspaceFailed() {
+		AgentResolver agentResolver = mock(AgentResolver.class);
+		AgentExecutor agentExecutor = mock(AgentExecutor.class);
+		ExecutionRecordManager records = new ExecutionRecordManager();
+		ExecutionWorkspaceService workspaceService = mock(ExecutionWorkspaceService.class);
+		TaskDefinition task = createTask("planner");
+
+		AgentDefinition agentDefinition = createAgent("planner", List.of("analysis"));
+		when(agentResolver.resolve(task)).thenReturn(new ResolvedAgent(agentDefinition, agentExecutor));
+		when(agentExecutor.getType()).thenReturn("mock");
+		// 下游失败（AI proposal 校验失败）——不得污染 Workspace 状态
+		when(agentExecutor.execute(org.mockito.ArgumentMatchers.any(ExecutionContext.class)))
+			.thenThrow(new IllegalStateException("Invalid code change proposal: not valid JSON"));
+		ExecutionEngine engine = new ExecutionEngine(agentResolver, records,
+			com.aidevos.orchestrator.audit.AuditService.noop(),
+			new com.aidevos.orchestrator.execution.InMemoryExecutionAttemptRepository(),
+			null, workspaceService);
+
+		ExecutionResult result = engine.execute(task);
+
+		assertFalse(result.isSuccess());
+		verify(workspaceService, never()).markFailed(any(), any(), any());
+		verify(workspaceService, never()).markCompleted(any(), any());
+	}
+
+	@Test
+	void workspacePreparationFailureMarksWorkspaceFailed() {
+		AgentResolver agentResolver = mock(AgentResolver.class);
+		AgentExecutor agentExecutor = mock(AgentExecutor.class);
+		ExecutionRecordManager records = new ExecutionRecordManager();
+		ExecutionWorkspaceService workspaceService = mock(ExecutionWorkspaceService.class);
+		TaskDefinition task = createTask("planner");
+
+		AgentDefinition agentDefinition = createAgent("planner", List.of("analysis"));
+		when(agentResolver.resolve(task)).thenReturn(new ResolvedAgent(agentDefinition, agentExecutor));
+		when(agentExecutor.getType()).thenReturn("mock");
+		// Workspace 准备类失败（worktree 创建失败）——允许标 FAILED
+		when(agentExecutor.execute(org.mockito.ArgumentMatchers.any(ExecutionContext.class)))
+			.thenThrow(new IllegalStateException(
+				"git worktree add failed: cannot create worktree"));
+		ExecutionEngine engine = new ExecutionEngine(agentResolver, records,
+			com.aidevos.orchestrator.audit.AuditService.noop(),
+			new com.aidevos.orchestrator.execution.InMemoryExecutionAttemptRepository(),
+			null, workspaceService);
+
+		ExecutionResult result = engine.execute(task);
+
+		assertFalse(result.isSuccess());
+		verify(workspaceService).markFailed(any(), any(), any());
 	}
 }

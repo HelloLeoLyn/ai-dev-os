@@ -452,6 +452,60 @@ class RecoveryProjectionServiceTest {
 			"blocker.detail 必须透传真实 rootCause");
 	}
 
+	/** FAILURE-DIAGNOSTICS-V1：诊断优先于 Workspace 实体投影——workspace FAILED 不得覆盖更具体的执行诊断。 */
+	@Test
+	void diagnosisTakesPriorityOverWorkspaceFailedProjection() {
+		stubPreDelivery(planRun(PlanRunStatus.FAILED),
+			executionDetail("FAILED", "INVALID_CODE_CHANGE_PROPOSAL", "proposal is not valid JSON"),
+			workspace(ExecutionWorkspaceStatus.FAILED), null);
+		when(taskCenterService.getTask(TASK_ID))
+			.thenReturn(Optional.of(task(TaskStatus.RUNNING)));
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
+			"EXECUTION", "Code Generation", "step-1", "INVALID_CODE_CHANGE_PROPOSAL", null,
+			"INVALID_CODE_CHANGE_PROPOSAL", FailureCategory.TOOL,
+			"Model output is not a valid CodeChangeProposal",
+			"proposal is not valid JSON: Unexpected character ('<')",
+			List.of(), RecommendedAction.RETRY, true, "fp", Instant.now(), false, 1, null, null));
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(Stage.CODE_GENERATION, projection.currentStage(),
+			"主投影阶段必须来自诊断（Code Generation），而非 Workspace 状态");
+		CurrentBlocker blocker = projection.blocker();
+		assertNotNull(blocker);
+		assertEquals("INVALID_CODE_CHANGE_PROPOSAL", blocker.code());
+		assertEquals("INVALID_CODE_CHANGE_PROPOSAL", blocker.errorCode());
+		assertEquals("proposal is not valid JSON: Unexpected character ('<')", blocker.detail());
+		assertNotNull(blocker.recoveryAction());
+		assertNotNull(blocker.occurredAt());
+		assertFalse("WORKSPACE_FAILED".equals(blocker.code()),
+			"Workspace FAILED 实体状态不得覆盖诊断 blocker");
+	}
+
+	/** FAILURE-DIAGNOSTICS-V1：真实 Workspace 准备失败 → 主投影显示 Workspace / WORKSPACE_PREPARATION_FAILED。 */
+	@Test
+	void workspacePreparationDiagnosisProjectsWorkspaceStage() {
+		stubPreDelivery(planRun(PlanRunStatus.FAILED),
+			executionDetail("FAILED", "WORKSPACE_PREPARATION_FAILED", "git worktree add failed"),
+			workspace(ExecutionWorkspaceStatus.FAILED), null);
+		when(taskCenterService.getTask(TASK_ID))
+			.thenReturn(Optional.of(task(TaskStatus.RUNNING)));
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
+			"EXECUTION", "Workspace Preparation", "step-1", "WORKSPACE_PREPARATION_FAILED",
+			null, "WORKSPACE_PREPARATION_FAILED", FailureCategory.TOOL,
+			"Isolated workspace preparation failed",
+			"git worktree add failed: cannot create worktree",
+			List.of(), RecommendedAction.RETRY, true, "fp", Instant.now(), false, 1, null, null));
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(Stage.WORKSPACE_PREPARATION, projection.currentStage(),
+			"Workspace 准备失败必须投影到 WORKSPACE_PREPARATION 阶段");
+		assertEquals("WORKSPACE_PREPARATION_FAILED", projection.blocker().code());
+		assertTrue(projection.blocker().detail().contains("git worktree add failed"),
+			"真实 Workspace 失败必须透传 Git 原始错误");
+	}
+
 	private TaskRecord failedTask() {
 		TaskRecord task = new TaskRecord(TASK_ID, "name", "description");
 		task.markFailed("TASK_FAILED");

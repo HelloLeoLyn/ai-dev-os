@@ -346,7 +346,9 @@ public class RecoveryProjectionService {
 
 	private RecoveryProjection failedTerminalProjection(TaskRecord task,
 			FailureDiagnosis diagnosis) {
-		Stage stage = Stage.EXECUTION;
+		// FAILURE-DIAGNOSTICS-V1：stage 从诊断推导（Code Generation→CODE_GENERATION 等），
+		// 不再硬编码 EXECUTION——主流程 Blocker 直接显示准确失败阶段。
+		Stage stage = stageFromDiagnosis(diagnosis);
 		CurrentBlocker blocker = diagnosis == null
 			? new CurrentBlocker("TASK_FAILED", FailureCategory.UNKNOWN,
 				"Task failed without an active delivery pipeline",
@@ -357,6 +359,53 @@ public class RecoveryProjectionService {
 			blocker, terminalActions(task, stage),
 			evidence(task, null, DeliveryEntities.empty(), blocker, null),
 			new RecoveryPoint(stage, null, List.of(), List.of()));
+	}
+
+	/**
+	 * FAILURE-DIAGNOSTICS-V1：把诊断 stage 文本映射到统一 Stage 枚举。
+	 * 规则诊断 stage（如 "Code Generation" / "Workspace Preparation" / "Patch Apply"）
+	 * 映射到对应阶段；未知/空回退 EXECUTION。
+	 */
+	private Stage stageFromDiagnosis(FailureDiagnosis diagnosis) {
+		if (diagnosis == null || diagnosis.stage() == null) {
+			return Stage.EXECUTION;
+		}
+		String s = diagnosis.stage().toLowerCase();
+		if (s.contains("workspace")) {
+			return Stage.WORKSPACE_PREPARATION;
+		}
+		if (s.contains("code generation")) {
+			return Stage.CODE_GENERATION;
+		}
+		if (s.contains("review")) {
+			return Stage.REVIEW;
+		}
+		if (s.contains("promot")) {
+			return Stage.PROMOTION;
+		}
+		if (s.contains("change")) {
+			return Stage.CHANGE;
+		}
+		if (s.contains("validat")) {
+			return Stage.VALIDATION;
+		}
+		if (s.contains("quality gate")) {
+			return Stage.QUALITY_GATE;
+		}
+		if (s.contains("commit")) {
+			return Stage.COMMIT;
+		}
+		if (s.contains("push")) {
+			return Stage.REMOTE_PUSH;
+		}
+		if (s.contains("pull request")) {
+			return Stage.PULL_REQUEST;
+		}
+		if (s.contains("ci")) {
+			return Stage.CI;
+		}
+		// Execution/Maven / Patch Apply / Model Resolution / 未知阶段 → EXECUTION
+		return Stage.EXECUTION;
 	}
 
 	// ==================== FAILED pipeline ====================
@@ -1216,7 +1265,13 @@ public class RecoveryProjectionService {
 					? Stage.REVIEW : Stage.EXECUTION;
 				case READY -> snap.execution() != null ? Stage.EXECUTION
 					: Stage.CODE_GENERATION;
-				case CREATING, FAILED -> Stage.WORKSPACE_PREPARATION;
+				case CREATING -> Stage.WORKSPACE_PREPARATION;
+				// FAILURE-DIAGNOSTICS-V1：Workspace FAILED 可能是下游执行失败被污染的标记；
+				// 存在失败的执行记录时优先执行阶段（执行投影会用诊断给出准确 blocker），
+				// 只有真实 Workspace 准备失败（无失败执行）才投影 WORKSPACE_PREPARATION。
+				case FAILED -> (snap.execution() != null
+					&& "FAILED".equals(snap.execution().status()))
+						? Stage.EXECUTION : Stage.WORKSPACE_PREPARATION;
 			};
 		}
 		if (snap.execution() != null) {
@@ -1439,10 +1494,13 @@ public class RecoveryProjectionService {
 				boolean retryable = diagnosis != null && diagnosis.retryable();
 				DeliveryFailureClass failureClass = retryable
 					? DeliveryFailureClass.RECOVERABLE : DeliveryFailureClass.HUMAN_REQUIRED;
+				// FAILURE-DIAGNOSTICS-V1：失败阶段从诊断推导（Code Generation→CODE_GENERATION 等），
+				// 不再硬编码 EXECUTION——主流程 Blocker 直接显示准确失败阶段。
+				Stage failedStage = stageFromDiagnosis(diagnosis);
 				CurrentBlocker blocker = diagnosis != null
-					? blockerFrom(diagnosis, Stage.EXECUTION, failureClass)
+					? blockerFrom(diagnosis, failedStage, failureClass)
 					: new CurrentBlocker("EXECUTION_FAILED", FailureCategory.UNKNOWN,
-						"Execution failed", detail(execution), Stage.EXECUTION, failureClass,
+						"Execution failed", detail(execution), failedStage, failureClass,
 						retryable);
 				List<AllowedAction> actions = new ArrayList<>(List.of(
 					action(RecoveryActionType.VIEW_DETAILS, true,
@@ -1455,14 +1513,14 @@ public class RecoveryProjectionService {
 				}
 				Budget budget = budgetFor(task, diagnosis, actions);
 				actions = applyBudget(actions, budget);
-				return RecoveryProjection.of(task.getTaskId(), Stage.EXECUTION,
+				return RecoveryProjection.of(task.getTaskId(), failedStage,
 					retryable ? ProgressState.FAILED_RECOVERABLE : ProgressState.FAILED_TERMINAL,
 					blocker, actions,
 					evidence(task, null, DeliveryEntities.empty(), blocker, "EXECUTION_FAILED",
 						budget.attempt(), budget.maxAttempts()),
-					new RecoveryPoint(Stage.EXECUTION, retryable ? Stage.EXECUTION : null,
+					new RecoveryPoint(failedStage, retryable ? failedStage : null,
 						frontCompletedStages(snap),
-						retryable ? fullContinuation(Stage.EXECUTION) : List.of()));
+						retryable ? fullContinuation(failedStage) : List.of()));
 			}
 		}
 	}

@@ -38,7 +38,8 @@ public class AgentResolver {
 		AgentDefinition agent = resolveDefinition(taskDefinition);
 		validateEnabled(agent);
 		validateCapabilities(agent, taskDefinition.getRequiredCapabilities());
-		AgentExecutor executor = executorManager.getExecutor(agent.getName());
+		AgentExecutor executor = executorManager.getExecutorForStep(agent.getName(),
+			taskDefinition.getParameters());
 		if (executor == null) {
 			throw new AgentResolutionException("Executor not found: " + agent.getExecutor()
 				+ " for agent: " + agent.getName());

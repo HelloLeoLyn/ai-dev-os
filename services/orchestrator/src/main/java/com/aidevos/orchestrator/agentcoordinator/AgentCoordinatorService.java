@@ -609,7 +609,8 @@ public class AgentCoordinatorService {
 			else if (result.isSuccess()) {
 				executionWorkspaceService.markCompleted(task.getTaskId(), executionId);
 			}
-			else {
+			else if (ExecutionWorkspaceService.isWorkspacePreparationFailure(result)) {
+				// FAILURE-DIAGNOSTICS-V1：只有 Workspace 准备类失败才标 FAILED，下游失败不污染。
 				executionWorkspaceService.markFailed(task.getTaskId(), executionId, result.getMessage());
 			}
 		}

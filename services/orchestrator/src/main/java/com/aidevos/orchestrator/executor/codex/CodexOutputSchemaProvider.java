@@ -454,6 +454,23 @@ public class CodexOutputSchemaProvider {
 		return proposalSchemaPath.toString();
 	}
 
+	/**
+	 * STRUCTURED-PROPOSAL-NO-TOOLS-EXECUTOR-V1：CodeChangeProposal Schema 文本。
+	 * 无工具 StructuredGenerationExecutor 把同一 Schema 内嵌进 system prompt，
+	 * 保证与 Codex CLI --output-schema 使用同一份定义，不维护第二套 schema。
+	 */
+	public String proposalSchemaText() {
+		if (proposalSchemaPath == null) {
+			throw new IllegalStateException("Codex proposal schema is not initialized");
+		}
+		try {
+			return Files.readString(proposalSchemaPath);
+		}
+		catch (IOException exception) {
+			throw new IllegalStateException("Failed to read proposal schema", exception);
+		}
+	}
+
 	@PreDestroy
 	void cleanup() throws IOException {
 		if (schemaPath != null) {

@@ -240,8 +240,15 @@ public class ExecutionEngine {
 		if (executionWorkspaceService == null || result.isApprovalRequired()) return;
 		String taskId = taskMetadataString(taskDefinition, "originalTaskId");
 		if (taskId == null || taskId.isBlank()) taskId = taskDefinition.getId();
-		if (result.isSuccess()) executionWorkspaceService.markCompleted(taskId, jobId);
-		else executionWorkspaceService.markFailed(taskId, jobId, result.getMessage());
+		if (result.isSuccess()) {
+			executionWorkspaceService.markCompleted(taskId, jobId);
+		}
+		else if (ExecutionWorkspaceService.isWorkspacePreparationFailure(result)) {
+			// FAILURE-DIAGNOSTICS-V1：只有 Workspace 创建/校验/trust/worktree 类失败才标 FAILED；
+			// AI/Patch/Compile 等下游失败保持 Workspace 实际状态（READY/已产生变更），
+			// 禁止用 Workspace 状态承载整个 PlanRun 的失败。
+			executionWorkspaceService.markFailed(taskId, jobId, result.getMessage());
+		}
 	}
 
 	private ExecutionContext operationContext(TaskDefinition taskDefinition, String jobId, String executionId) {
