@@ -13,6 +13,7 @@ import com.aidevos.orchestrator.taskcenter.TaskRecord;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -201,12 +202,43 @@ class FailureDiagnosisServiceTest {
 		assertEquals("PROVIDER_AUTHENTICATION_FAILED", diagnosis.code());
 		assertEquals(FailureCategory.CONFIGURATION, diagnosis.category());
 		assertEquals(RecommendedAction.FIX_CONFIGURATION, diagnosis.recommendedAction());
-		assertEquals(false, diagnosis.retryable());
+		// STRUCTURED-GENERATION-CREDENTIAL-CLOSED-LOOP-V1：凭据修正后可重试
+		assertEquals(true, diagnosis.retryable());
 		// evidence 提炼：HTTP status / 认证消息 / endpoint / exitCode
 		assertTrue(diagnosis.evidence().stream().anyMatch(item -> item.contains("401")));
 		assertTrue(diagnosis.evidence().stream().anyMatch(item ->
 			item.contains("Unauthorized") || item.contains("Authentication")));
 		assertTrue(diagnosis.evidence().stream().anyMatch(item -> item.startsWith("exitCode=1")));
+	}
+
+	/** STRUCTURED-GENERATION-CREDENTIAL-CLOSED-LOOP-V1：STRUCTURED_GENERATION_FAILED + 401 →
+	 * 主诊断 PROVIDER_AUTHENTICATION_FAILED，stage=Code Generation，rootCause 不含密钥/URL 参数。 */
+	@Test
+	void structuredGeneration401DiagnosesProviderAuthenticationAtCodeGenerationStage() {
+		TaskFailureEvidence evidence = evidence(failedTask("task-sg-auth", "TASK_FAILED"),
+			execution("STRUCTURED_GENERATION_FAILED",
+				"Structured generation failed: AI provider call failed: "
+					+ "WWW-Authenticate header missing for response code 401",
+				null, 0), null);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertNotNull(diagnosis);
+		assertEquals("PROVIDER_AUTHENTICATION_FAILED", diagnosis.code(),
+			"401 时主诊断必须是具体认证错误");
+		assertEquals("STRUCTURED_GENERATION_FAILED", diagnosis.errorCode(),
+			"外层错误码保留 STRUCTURED_GENERATION_FAILED");
+		assertEquals("Code Generation", diagnosis.stage(),
+			"结构化生成认证失败阶段必须标注 Code Generation");
+		assertEquals(FailureCategory.CONFIGURATION, diagnosis.category());
+		assertEquals("AI provider authentication failed", diagnosis.summary());
+		assertTrue(diagnosis.retryable(), "凭据修正后可重试");
+		// rootCause 脱敏：不含密钥、Authorization header、URL 参数
+		String rootCause = diagnosis.rootCause();
+		assertFalse(rootCause.contains("sk-"), "rootCause 不得含密钥");
+		assertFalse(rootCause.contains("Authorization"), "rootCause 不得含 Authorization header");
+		assertFalse(rootCause.contains("api.deepseek.com"), "rootCause 不得含连接串");
+		assertTrue(rootCause.contains("401"), "rootCause 说明 Provider 返回 401/403");
 	}
 
 	/** B. taskError/errorMessage/message 重复 → evidence 去重，不出现三份相同长文本 */
@@ -458,6 +490,45 @@ class FailureDiagnosisServiceTest {
 		assertEquals("PATCH_APPLY_FAILED", diagnosis.code());
 		assertTrue(diagnosis.rootCause().contains("oldText not found"),
 			"rootCause 必须含具体文件/匹配信息: " + diagnosis.rootCause());
+	}
+
+	// STRUCTURED-GENERATION-HTTP-PROXY-V1：connect timeout → NETWORK + 检查模型网络/代理后重试。
+	@Test
+	void structuredGenerationNetworkTimeoutDiagnosesNetworkCategory() {
+		TaskFailureEvidence evidence = evidence(failedTask("task-sg-net", "TASK_FAILED"),
+			execution("STRUCTURED_GENERATION_FAILED",
+				"Structured generation failed: AI provider call failed: HTTP connect timed out",
+				null, 0), null);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertEquals("STRUCTURED_GENERATION_FAILED", diagnosis.code());
+		assertEquals(FailureCategory.NETWORK, diagnosis.category(),
+			"connect timeout 必须归类 NETWORK");
+		assertEquals("Code Generation", diagnosis.stage(),
+			"结构化生成失败阶段必须标注 Code Generation");
+		assertEquals(RecommendedAction.CHECK_NETWORK_RETRY, diagnosis.recommendedAction(),
+			"网络失败建议动作必须为检查模型网络/代理后重试");
+		assertTrue(diagnosis.retryable());
+		assertTrue(diagnosis.rootCause().contains("HTTP connect timed out"),
+			"rootCause 必须透传真实超时信息: " + diagnosis.rootCause());
+	}
+
+	// STRUCTURED-GENERATION-HTTP-PROXY-V1：Provider 4xx/5xx（非网络）→ MODEL + RETRY。
+	@Test
+	void structuredGenerationProviderErrorDiagnosesModelCategory() {
+		TaskFailureEvidence evidence = evidence(failedTask("task-sg-http", "TASK_FAILED"),
+			execution("STRUCTURED_GENERATION_FAILED",
+				"Structured generation failed: AI provider returned HTTP 503",
+				null, 0), null);
+
+		FailureDiagnosis diagnosis = service.diagnose(evidence);
+
+		assertEquals("STRUCTURED_GENERATION_FAILED", diagnosis.code());
+		assertEquals(FailureCategory.MODEL, diagnosis.category(),
+			"非网络类 Provider 失败归类 MODEL");
+		assertEquals("Code Generation", diagnosis.stage());
+		assertEquals(RecommendedAction.RETRY, diagnosis.recommendedAction());
 	}
 
 	@Test

@@ -545,6 +545,21 @@ public class RecoveryProjectionService {
 		if (combined.contains("patch_apply_failed") || combined.contains("patch apply")) {
 			return "确定性 patch.apply 失败：查看 Root Cause 中的具体文件与 oldText 匹配情况（不存在/不唯一/编码），修订 Proposal 后重试。";
 		}
+		// STRUCTURED-GENERATION-HTTP-PROXY-V1：无工具结构化生成网络/代理失败 → 精确动作。
+		if (combined.contains("structured_generation_failed")
+				&& (combined.contains("timeout") || combined.contains("connect")
+					|| combined.contains("network") || combined.contains("proxy"))) {
+			return "检查模型网络/代理后重试：确认模型 Provider 可达，代理配置（HTTP_PROXY/HTTPS_PROXY 或应用代理设置）正确后重试。";
+		}
+		// STRUCTURED-GENERATION-CREDENTIAL-CLOSED-LOOP-V1：Provider 认证失败 → 检查凭据引用。
+		if (combined.contains("provider_authentication_failed")
+				|| combined.contains("authentication failed")
+				|| combined.contains("authentication fails")
+				|| combined.contains("invalid api key")
+				|| combined.contains("invalid token")
+				|| combined.contains("invalid credential")) {
+			return "检查 Provider 凭据引用：确认 ProviderDefinition.credentialRef 指向的凭据（环境变量/密钥）存在且有效，401/403 通常为密钥无效、过期或未配置，修正后重试。";
+		}
 		if (combined.contains("timeout") || combined.contains("network")) {
 			return "网络/超时类失败：检查网络连通性后重试（如 git push、provider 请求）。";
 		}
@@ -557,6 +572,7 @@ public class RecoveryProjectionService {
 			case REPLAN -> "重新规划（REPLAN）：修订目标后重新生成 Plan。";
 			case FIX_CONFIGURATION -> "修复配置后重试（详见 Root Cause）。";
 			case RETRY_DELIVERY -> "重试 Delivery（推送/交付阶段可恢复失败）。";
+			case CHECK_NETWORK_RETRY -> "检查模型网络/代理后重试：确认模型 Provider 可达，代理配置（HTTP_PROXY/HTTPS_PROXY 或应用代理设置）正确后重试。";
 			case NONE -> "无需处理。";
 			case HUMAN_INTERVENTION -> "人工介入：检查 Root Cause 与执行记录，确认具体处理方式。";
 		};

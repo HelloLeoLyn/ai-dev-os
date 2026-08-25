@@ -159,6 +159,28 @@ class StructuredGenerationExecutorTest {
 	}
 
 	@Test
+	void connectTimeoutFailureDoesNotLeakCredentialsOrConnectionString() {
+		when(providerClient.chatCompletion(org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.anyString()))
+			.thenThrow(new IllegalStateException(
+				"AI provider call failed: HTTP connect timed out"));
+
+		ExecutionResult result = executor().execute(context());
+
+		assertFalse(result.isSuccess());
+		assertEquals("STRUCTURED_GENERATION_FAILED",
+			result.getMetadata().get("errorCode"));
+		String message = result.getMessage();
+		// STRUCTURED-GENERATION-HTTP-PROXY-V1：不打印 API Key、代理凭据或完整连接串
+		assertFalse(message.contains("secret-key"), "错误消息不得泄露 API Key");
+		assertFalse(message.contains("api.deepseek.com"), "错误消息不得泄露完整连接串");
+		assertFalse(message.contains("DEEPSEEK_API_KEY"), "错误消息不得泄露凭据引用名");
+		assertTrue(message.contains("connect timed out"), "connect timeout 必须可诊断");
+	}
+
+	@Test
 	void credentialMissingFailsClosed() {
 		StructuredGenerationExecutor executor = new StructuredGenerationExecutor(
 			modelResolver, providerClient, schemaProvider, mapper) {

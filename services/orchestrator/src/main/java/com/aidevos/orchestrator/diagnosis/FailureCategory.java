@@ -13,5 +13,6 @@ public enum FailureCategory {
 	VALIDATION,
 	DELIVERY,
 	INFRASTRUCTURE,
+	NETWORK,
 	UNKNOWN
 }

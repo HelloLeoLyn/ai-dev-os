@@ -263,12 +263,18 @@ public class FailureDiagnosisService {
 		// 通用规则：AI Provider 认证失败（不绑定具体 provider，不按 URL 判断）
 		if (isProviderAuthenticationFailure(combined)) {
 			List<String> authEvidence = authenticationEvidence(combined, execution);
-			return build(taskId, "EXECUTION", "Model Resolution", stepId,
+			// STRUCTURED-GENERATION-CREDENTIAL-CLOSED-LOOP-V1：
+			// 无工具结构化生成（STRUCTURED_GENERATION_FAILED）的 401/403 发生在 Code Generation 阶段；
+			// 其余（Codex/executor 路径）保持 Model Resolution。凭据修正后可重试（retryable=true）。
+			String authStage = containsAny(errorCode, "STRUCTURED_GENERATION_FAILED")
+				? "Code Generation" : "Model Resolution";
+			return build(taskId, "EXECUTION", authStage, stepId,
 				firstNonBlank(errorCode, "EXECUTOR_FAILED"), "PROVIDER_AUTHENTICATION_FAILED",
 				FailureCategory.CONFIGURATION,
 				"AI provider authentication failed",
-				"The configured AI provider credentials were rejected by the provider.",
-				authEvidence, RecommendedAction.FIX_CONFIGURATION, false,
+				"The configured AI provider credentials were rejected by the provider "
+					+ "(missing/invalid credential reference or HTTP 401/403).",
+				authEvidence, RecommendedAction.FIX_CONFIGURATION, true,
 				fingerprint("CONFIGURATION", "PROVIDER_AUTHENTICATION_FAILED",
 					"provider authentication failed", "model-resolution"));
 		}
@@ -305,6 +311,32 @@ public class FailureDiagnosisService {
 				evidenceItems, RecommendedAction.RETRY, true,
 				fingerprint("EXECUTION", "INVALID_CODE_CHANGE_PROPOSAL",
 					"invalid code change proposal", "code-generation"));
+		}
+		// STRUCTURED-GENERATION-HTTP-PROXY-V1：无工具结构化生成失败（StructuredGenerationExecutor）。
+		// connect timeout / 网络与代理类失败 → NETWORK + 检查模型网络/代理后重试；
+		// 其他（Provider 4xx/5xx、空响应等）→ MODEL + RETRY。
+		if (containsAny(errorCode, "STRUCTURED_GENERATION_FAILED")) {
+			String sgCombined = (errorCode + " " + errorMessage).toLowerCase();
+			boolean network = containsAny(sgCombined, "timeout", "timed out", "connect",
+				"network", "proxy", "refused", "unreachable");
+			if (network) {
+				return build(taskId, "EXECUTION", "Code Generation", stepId, errorCode,
+					"STRUCTURED_GENERATION_FAILED", FailureCategory.NETWORK,
+					"Structured generation network failure",
+					firstNonBlank(errorMessage,
+						"无工具结构化生成请求网络失败（connect timeout / 代理不可达），详见 Root Cause。"),
+					evidenceItems, RecommendedAction.CHECK_NETWORK_RETRY, true,
+					fingerprint("EXECUTION", "STRUCTURED_GENERATION_FAILED",
+						"structured generation network failure", "code-generation"));
+			}
+			return build(taskId, "EXECUTION", "Code Generation", stepId, errorCode,
+				"STRUCTURED_GENERATION_FAILED", FailureCategory.MODEL,
+				"Structured generation failed",
+				firstNonBlank(errorMessage,
+					"无工具结构化生成请求失败（Provider 错误 / 空响应），详见 Root Cause。"),
+				evidenceItems, RecommendedAction.RETRY, true,
+				fingerprint("EXECUTION", "STRUCTURED_GENERATION_FAILED",
+					"structured generation failed", "code-generation"));
 		}
 		// FAILURE-DIAGNOSTICS-V1 规则：确定性 patch.apply 应用失败（oldText 缺失/不唯一等）。
 		if (containsAny(errorCode, "PATCH_APPLY_FAILED")) {

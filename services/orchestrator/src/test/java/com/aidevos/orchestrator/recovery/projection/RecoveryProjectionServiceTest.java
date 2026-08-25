@@ -452,6 +452,36 @@ class RecoveryProjectionServiceTest {
 			"blocker.detail 必须透传真实 rootCause");
 	}
 
+	/** STRUCTURED-GENERATION-CREDENTIAL-CLOSED-LOOP-V1：认证失败 recoveryAction 指向凭据引用。 */
+	@Test
+	void providerAuthenticationFailureRecoveryActionPointsToCredentialReference() {
+		when(taskCenterService.getTask(TASK_ID))
+			.thenReturn(Optional.of(failedTask()));
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
+			"EXECUTION", "Code Generation", "step-1", "STRUCTURED_GENERATION_FAILED", null,
+			"PROVIDER_AUTHENTICATION_FAILED", FailureCategory.CONFIGURATION,
+			"AI provider authentication failed",
+			"The configured AI provider credentials were rejected by the provider "
+				+ "(missing/invalid credential reference or HTTP 401/403).",
+			List.of("errorCode=STRUCTURED_GENERATION_FAILED"),
+			RecommendedAction.FIX_CONFIGURATION, true, "fp", Instant.now(), false, 1,
+			null, null));
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		CurrentBlocker blocker = projection.blocker();
+		assertNotNull(blocker);
+		assertEquals("PROVIDER_AUTHENTICATION_FAILED", blocker.code(),
+			"主诊断码必须展示具体认证错误");
+		assertEquals("STRUCTURED_GENERATION_FAILED", blocker.errorCode(),
+			"原始错误码保留 STRUCTURED_GENERATION_FAILED");
+		assertNotNull(blocker.recoveryAction());
+		assertTrue(blocker.recoveryAction().contains("凭据引用"),
+			"认证失败必须提示检查 Provider 凭据引用: " + blocker.recoveryAction());
+		assertFalse(blocker.recoveryAction().contains("sk-"),
+			"recoveryAction 不得泄露密钥");
+	}
+
 	/** FAILURE-DIAGNOSTICS-V1：诊断优先于 Workspace 实体投影——workspace FAILED 不得覆盖更具体的执行诊断。 */
 	@Test
 	void diagnosisTakesPriorityOverWorkspaceFailedProjection() {
