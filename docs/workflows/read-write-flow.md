@@ -7,7 +7,10 @@ Task 执行模式 = READ_WRITE（修改代码任务）。
 ## 流程
 
 1. TaskController.create（executionMode=READ_WRITE）
-2. 规划 → 审批（Approval 未完成不得进入 Workspace/Code Generation）
+2. 规划 → 审批（Approval 未完成不得进入 Workspace/Code Generation——Gate 由
+   TaskCenterService.approve 唯一入口保证：PlanScheduler.start 只在 approve 后调用，
+   workspace 准备与步骤执行必然在审批之后；投影层 STATE_INCONSISTENCY 防御检测兜底）
+   （PLAN_APPROVAL 投影 Authority = PlanApprovalRequest，PlanRun 不作为完成依据）
 3. PlanScheduler 在首个 STEP 前执行 `ExecutionWorkspaceService.ensureReady`
    （失败 fail-closed，任何 step 不得调度）
 4. AI_STEP：structured-generation 产出 CodeChangeProposal（outputSchema）

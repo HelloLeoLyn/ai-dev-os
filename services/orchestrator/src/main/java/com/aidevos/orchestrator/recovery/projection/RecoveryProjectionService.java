@@ -32,9 +32,12 @@ import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspace;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspacePromotionService;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceReview;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceStatus;
+import com.aidevos.orchestrator.approval.ApprovalStatus;
 import com.aidevos.orchestrator.plan.run.PlanRun;
 import com.aidevos.orchestrator.plan.run.PlanRunRepository;
 import com.aidevos.orchestrator.plan.run.PlanRunStatus;
+import com.aidevos.orchestrator.plan.approval.PlanApprovalRequest;
+import com.aidevos.orchestrator.plan.approval.PlanApprovalService;
 import com.aidevos.orchestrator.pr.PullRequestRecord;
 import com.aidevos.orchestrator.pr.PullRequestService;
 import com.aidevos.orchestrator.pr.PullRequestStatus;
@@ -84,7 +87,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class RecoveryProjectionService {
 
-	private static final String CODE_STATE_CORRUPTION = "STATE_CORRUPTION";
+	private static final String CODE_STATE_INCONSISTENCY = "STATE_INCONSISTENCY";
 	private static final String CODE_PUSH_TIMEOUT = "PUSH_TIMEOUT";
 	private static final String CODE_PUSH_STALLED = "PUSH_STALLED";
 	private static final String CODE_PUSH_REJECTED = "PUSH_REJECTED";
@@ -114,6 +117,7 @@ public class RecoveryProjectionService {
 	private final RecoveryAttemptRepository recoveryAttemptRepository;
 	private final ExecutionRecordQueryService executionRecordQueryService;
 	private final ExecutionWorkspacePromotionService promotionService;
+	private volatile PlanApprovalService planApprovalService;
 	private final ExecutionAttemptRepository executionAttemptRepository;
 	private final StallPolicy stallPolicy;
 
@@ -157,6 +161,11 @@ public class RecoveryProjectionService {
 		this.promotionService = promotionService;
 		this.executionAttemptRepository = executionAttemptRepository;
 		this.stallPolicy = stallPolicy == null ? new StallPolicy() : stallPolicy;
+	}
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	public void setPlanApprovalService(PlanApprovalService service) {
+		this.planApprovalService = service;
 	}
 
 	// ==================== Entry ====================
@@ -303,7 +312,7 @@ public class RecoveryProjectionService {
 	}
 
 	private CurrentBlocker corruption(String detail) {
-		return new CurrentBlocker(CODE_STATE_CORRUPTION, FailureCategory.UNKNOWN,
+		return new CurrentBlocker(CODE_STATE_INCONSISTENCY, FailureCategory.UNKNOWN,
 			"Conflicting state: task and delivery entities disagree",
 			detail, Stage.CHANGE, DeliveryFailureClass.FATAL, false);
 	}
@@ -312,8 +321,13 @@ public class RecoveryProjectionService {
 	private RecoveryProjection corruptProjection(TaskRecord task, DeliveryPipeline pipeline,
 			DeliveryEntities entities, CurrentBlocker blocker) {
 		Stage stage = pipeline == null ? Stage.CHANGE : deriveStage(pipeline, entities);
-		List<AllowedAction> actions = List.of(action(RecoveryActionType.VIEW_DETAILS, true,
-			"Read-only details remain available while the inconsistency is investigated"));
+		// WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1：STATE_INCONSISTENCY 时
+		// 只允许只读探查（VIEW_DETAILS/REFRESH）与人工取消（CANCEL），禁止自动继续。
+		List<AllowedAction> actions = List.of(
+			action(RecoveryActionType.VIEW_DETAILS, true,
+				"Read-only details remain available while the inconsistency is investigated"),
+			action(RecoveryActionType.REFRESH, true, "Re-read the projection"),
+			action(RecoveryActionType.CANCEL, true, "Cancel the task (destructive)"));
 		return RecoveryProjection.of(task.getTaskId(), stage, ProgressState.BLOCKED,
 			blocker, actions, evidence(task, pipeline, entities, blocker, null),
 			new RecoveryPoint(stage, null, completedStages(entities), List.of()));
@@ -1122,16 +1136,17 @@ public class RecoveryProjectionService {
 	/** 前半段真实实体快照（PlanRun / ExecutionRecord / ExecutionWorkspace / Review / ChangeSet）。 */
 	private record PreDeliverySnapshot(PlanRun planRun, ExecutionRecordDetail execution,
 			ExecutionWorkspace workspace, ExecutionWorkspaceReview review, ChangeSet change,
-			Instant lastHeartbeatAt) {
+			Instant lastHeartbeatAt, PlanApprovalRequest approval) {
 
 		static PreDeliverySnapshot empty() {
-			return new PreDeliverySnapshot(null, null, null, null, null, null);
+			return new PreDeliverySnapshot(null, null, null, null, null, null, null);
 		}
 	}
 
 	private PreDeliverySnapshot preDeliverySnapshot(TaskRecord task) {
 		PlanRun planRun = isBlank(task.getPlanRunId()) ? null
 			: planRunRepository.get(task.getPlanRunId());
+		PlanApprovalRequest approval = resolveApproval(task);
 		ExecutionRecordDetail execution = latestExecution(task.getTaskId());
 		ExecutionWorkspace workspace = promotionService == null ? null
 			: promotionService.findWorkspace(task.getTaskId());
@@ -1142,7 +1157,7 @@ public class RecoveryProjectionService {
 		Instant lastHeartbeat = execution == null || isBlank(execution.jobId()) ? null
 			: latestAttemptHeartbeat(execution.jobId());
 		return new PreDeliverySnapshot(planRun, execution, workspace, review, change,
-			lastHeartbeat);
+			lastHeartbeat, approval);
 	}
 
 	private Instant latestAttemptHeartbeat(String jobId) {
@@ -1160,6 +1175,23 @@ public class RecoveryProjectionService {
 				}
 			}
 			return latest;
+		}
+		catch (RuntimeException exception) {
+			return null;
+		}
+	}
+
+	/**
+	 * WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1：PLAN_APPROVAL 的唯一 Authority
+	 * 是审批实体（PlanApprovalRequest）。按 TaskRecord.approvalId 读取当前审批；
+	 * 缺记录/服务不可用时返回 null（由一致性检查兜底 STATE_INCONSISTENCY）。
+	 */
+	private PlanApprovalRequest resolveApproval(TaskRecord task) {
+		if (planApprovalService == null || task == null || isBlank(task.getApprovalId())) {
+			return null;
+		}
+		try {
+			return planApprovalService.get(task.getApprovalId());
 		}
 		catch (RuntimeException exception) {
 			return null;
@@ -1242,6 +1274,50 @@ public class RecoveryProjectionService {
 			return corruption("execution=RUNNING but completedAt="
 				+ snap.execution().completedAt());
 		}
+		// WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1（阶段依赖 Gate）：
+		// 7. Approval 缺失 + PlanRun 存在 → 下游反推上游（审批记录必须存在）
+		if (snap.approval() == null && snap.planRun() != null) {
+			return corruption("approval record missing but planRun exists: "
+				+ snap.planRun().getId());
+		}
+		// 8. READ_WRITE Workspace 已准备但 Approval 未发生（无审批记录且无 PlanRun）→ 非法
+		if (task.getExecutionMode() == ExecutionMode.READ_WRITE
+				&& snap.approval() == null
+				&& snap.workspace() != null
+				&& snap.workspace().getStatus() != ExecutionWorkspaceStatus.FAILED) {
+			return corruption("READ_WRITE workspace prepared before plan approval "
+				+ "(approval missing): workspace=" + snap.workspace().getId());
+		}
+		// 9. Approval PENDING + Workspace 已准备 → 非法（PENDING 时 Workspace 不得开始）
+		if (snap.approval() != null
+				&& snap.approval().getStatus() == ApprovalStatus.PENDING
+				&& snap.workspace() != null
+				&& snap.workspace().getStatus() != ExecutionWorkspaceStatus.FAILED) {
+			return corruption("approval=PENDING but workspace prepared: "
+				+ snap.workspace().getId());
+		}
+		// 10. Approval REJECTED + PlanRun/Execution 存在 → 非法（REJECTED 后不得执行）
+		if (snap.approval() != null
+				&& snap.approval().getStatus() == ApprovalStatus.REJECTED
+				&& (snap.planRun() != null || snap.execution() != null)) {
+			return corruption("approval=REJECTED but planRun/execution exists");
+		}
+		// 11. 审批与 Task 不匹配（历史审批误连当前 Task）→ 不得完成当前 Approval。
+		//     requestId == taskId 是 TaskCenterService.create 时建立的契约。
+		if (snap.approval() != null && !task.getTaskId().equals(snap.approval().getRequestId())) {
+			return corruption("approval requestId=" + snap.approval().getRequestId()
+				+ " does not match task=" + task.getTaskId());
+		}
+		// 8. execution SUCCESS 但 workspace 从未 READY（CREATING/FAILED）→ Code Generation
+		//    依赖 Workspace 未满足。
+		if (snap.execution() != null && "SUCCESS".equals(snap.execution().status())
+				&& snap.workspace() != null
+				&& snap.workspace().getStatus() != ExecutionWorkspaceStatus.READY
+				&& snap.workspace().getStatus() != ExecutionWorkspaceStatus.COMPLETED
+				&& snap.workspace().getStatus() != ExecutionWorkspaceStatus.PROMOTED) {
+			return corruption("execution SUCCESS but workspace="
+				+ snap.workspace().getStatus());
+		}
 		return null;
 	}
 
@@ -1294,6 +1370,13 @@ public class RecoveryProjectionService {
 			return Stage.EXECUTION;
 		}
 		if (snap.planRun() == null) {
+			// WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1：无 PlanRun 时按审批
+			// Authority 定阶段——PENDING/REJECTED 投影 PLAN_APPROVAL（WAITING/FAILED）。
+			if (snap.approval() != null
+					&& (snap.approval().getStatus() == ApprovalStatus.PENDING
+						|| snap.approval().getStatus() == ApprovalStatus.REJECTED)) {
+				return Stage.PLAN_APPROVAL;
+			}
 			return switch (task.getStatus()) {
 				case APPROVED -> Stage.PLAN_APPROVAL;
 				case CODING, TESTING, RUNNING -> Stage.WORKSPACE_PREPARATION;
@@ -1349,10 +1432,9 @@ public class RecoveryProjectionService {
 	// ---- PLAN_APPROVAL（§二） ----
 
 	private RecoveryProjection planApprovalProjection(TaskRecord task, PreDeliverySnapshot snap) {
-		PlanRun planRun = snap.planRun();
-		boolean waiting = planRun != null
-			&& planRun.getStatus() == PlanRunStatus.WAITING_APPROVAL;
-		if (waiting) {
+		PlanApprovalRequest approval = snap.approval();
+		ApprovalStatus status = approval == null ? null : approval.getStatus();
+		if (status == ApprovalStatus.PENDING) {
 			return RecoveryProjection.of(task.getTaskId(), Stage.PLAN_APPROVAL,
 				ProgressState.WAITING_HUMAN, null,
 				planApprovalActions(),
@@ -1360,9 +1442,20 @@ public class RecoveryProjectionService {
 				new RecoveryPoint(Stage.PLAN_APPROVAL, Stage.PLAN_APPROVAL,
 					frontCompletedStages(snap), List.of()));
 		}
+		if (status == ApprovalStatus.REJECTED) {
+			return RecoveryProjection.of(task.getTaskId(), Stage.PLAN_APPROVAL,
+				ProgressState.FAILED_TERMINAL, null,
+				terminalActions(task, Stage.PLAN_APPROVAL),
+				evidence(task, null, DeliveryEntities.empty(), null, "PLAN_APPROVAL_REJECTED"),
+				new RecoveryPoint(Stage.PLAN_APPROVAL, null,
+					frontCompletedStages(snap), List.of()));
+		}
+		// APPROVED（已批准未消费）与 CONSUMED：执行中/等待推进
 		return RecoveryProjection.of(task.getTaskId(), Stage.PLAN_APPROVAL,
 			ProgressState.RUNNING, null, passiveActions(true),
-			evidence(task, null, DeliveryEntities.empty(), null, "PLAN_APPROVED"),
+			evidence(task, null, DeliveryEntities.empty(), null,
+				status == ApprovalStatus.CONSUMED ? "PLAN_APPROVAL_CONSUMED"
+					: "PLAN_APPROVED_NOT_CONSUMED"),
 			new RecoveryPoint(Stage.PLAN_APPROVAL, null, frontCompletedStages(snap), List.of()));
 	}
 
@@ -1714,9 +1807,12 @@ public class RecoveryProjectionService {
 		if (snap == null) {
 			return completed;
 		}
-		if (snap.planRun() != null) {
+		// WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1：PLANNING / PLAN_APPROVAL 的
+		// 完成依据是审批 Authority（PlanApprovalRequest），不得用 PlanRun 等下游实体反推
+		// 上游状态。PlanRun 只作为一致性证据（preDeliveryConsistency 兜底）。
+		if (snap.approval() != null) {
 			completed.add(Stage.PLANNING);
-			if (snap.planRun().getStatus() == PlanRunStatus.SUCCESS) {
+			if (snap.approval().getStatus() == ApprovalStatus.CONSUMED) {
 				completed.add(Stage.PLAN_APPROVAL);
 			}
 		}

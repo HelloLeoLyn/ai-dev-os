@@ -7,7 +7,7 @@
 | AI 执行 401 | Provider 凭据被拒（P0-1） | 检查 secrets.env；按 ai-provider-and-model-routing.md 定位；不得改库绕过 |
 | Task 卡 RUNNING | Delivery-bound 等待 Delivery / 真实 Provider 失败 | 查 ExecutionRecord errorCode；走 Recovery（RETRY/CANCEL） |
 | PlanRun FAILED + blocker UNKNOWN | 记录薄（CLOSED-LOOP-R4 已知问题） | 改善记录完整性为后续任务；当前按恢复动作处理 |
-| 非法 Timeline 组合（Approval 未完成但 Workspace 完成） | 已知状态一致性缺口（P0-4） | 待 WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1 |
+| Timeline 显示 STATE_INCONSISTENCY（blocker） | 阶段依赖违反（workspace 先于 approval / execution 依赖 workspace） | 只允许 View Details/Refresh/Cancel；修复数据或 Cancel；禁止 Retry/Resume |
 | Postgres 模式 HUMAN_GATE/QualityGate 写入未验证 | 运行实例为 in-memory profile（P0-2） | 用户提交重启后做运行时验收 |
 
 ## 一般流程

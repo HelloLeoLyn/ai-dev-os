@@ -38,10 +38,13 @@
    运行实例（in-memory profile）未验证。状态：IMPLEMENTED_NOT_RUNTIME_VERIFIED。
 3. **DeliveryPipeline 自动推进 → Task SUCCESS** 未做真实运行时验收。状态：
    IMPLEMENTED_NOT_RUNTIME_VERIFIED。
-4. **Workflow Timeline 状态组合缺口**：出现 Planning=COMPLETED /
-   Plan Approval=NOT_STARTED / Workspace=COMPLETED 的非法组合（见
-   workflows/workflow-timeline.md §4）。状态：BLOCKED（待
-   WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1）。
+4. **Workflow Timeline 状态组合**：PLAN_APPROVAL 投影 Authority = PlanApprovalRequest
+   （按 TaskRecord.approvalId 读取；CONSUMED→COMPLETED / PENDING→WAITING / APPROVED→
+   APPROVED / REJECTED→FAILED；PlanRun 仅作一致性证据，审批缺失+PlanRun 存在→
+   STATE_INCONSISTENCY）；阶段依赖检测已实现（approval PENDING/缺失 + workspace
+   已准备、approval REJECTED + 执行存在、审批 requestId 与 task 不匹配 →
+   STATE_INCONSISTENCY）。状态：IMPLEMENTED_NOT_RUNTIME_VERIFIED（运行时验收
+   待用户重启后执行）。
 
 ### P1
 5. ModelRouterService / ModelResolver 尚未单轨化。状态：NOT_IMPLEMENTED（目标 ModelResolver）。

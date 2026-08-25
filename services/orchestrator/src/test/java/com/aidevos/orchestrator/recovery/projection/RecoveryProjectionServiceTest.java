@@ -34,6 +34,9 @@ import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspace;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspacePromotionService;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceReview;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceStatus;
+import com.aidevos.orchestrator.approval.ApprovalStatus;
+import com.aidevos.orchestrator.plan.approval.PlanApprovalRequest;
+import com.aidevos.orchestrator.plan.approval.PlanApprovalService;
 import com.aidevos.orchestrator.plan.run.PlanRun;
 import com.aidevos.orchestrator.plan.run.PlanRunRepository;
 import com.aidevos.orchestrator.plan.run.PlanRunStatus;
@@ -92,6 +95,7 @@ class RecoveryProjectionServiceTest {
 	private final FailureDiagnosisService diagnosisService =
 		mock(FailureDiagnosisService.class);
 	private final PlanRunRepository planRunRepository = mock(PlanRunRepository.class);
+	private final PlanApprovalService planApprovalService = mock(PlanApprovalService.class);
 	private final ValidationService validationService = mock(ValidationService.class);
 	private final CiRepository ciRepository = mock(CiRepository.class);
 	private final RemotePushApprovalRepository approvalRepository =
@@ -120,6 +124,10 @@ class RecoveryProjectionServiceTest {
 			pullRequestService, remoteGitService, new StageCatalog(), new ActionCatalog(),
 			new RecoveryPolicy(), recoveryAttemptRepository, executionRecordQueryService,
 			promotionService, executionAttemptRepository, new StallPolicy());
+		service.setPlanApprovalService(planApprovalService);
+		// 默认：审批已 CONSUMED（大多数场景）；需要特定状态的测试单独 stubApproval 覆盖
+		when(planApprovalService.get("approval-1")).thenReturn(
+			planApproval(ApprovalStatus.CONSUMED));
 		when(recoveryAttemptRepository.findByFingerprint(org.mockito.ArgumentMatchers.any(),
 			org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
 			.thenReturn(List.of());
@@ -132,10 +140,14 @@ class RecoveryProjectionServiceTest {
 	}
 
 	private TaskRecord task(TaskStatus status, String planRunId) {
+		return task(status, planRunId, "approval-1");
+	}
+
+	private TaskRecord task(TaskStatus status, String planRunId, String approvalId) {
 		Instant now = Instant.now();
 		return TaskRecord.restore(TASK_ID, "name", "desc", "p-1", "ws-1",
 			ExecutionMode.READ_WRITE, status, now.minusSeconds(300), now.minusSeconds(30),
-			null, planRunId, null);
+			approvalId, planRunId, null);
 	}
 
 	private DeliveryPipeline pipeline() {
@@ -250,6 +262,29 @@ class RecoveryProjectionServiceTest {
 	}
 
 	// ---- V1-D 前半段 fixtures ----
+
+	private PlanApprovalRequest planApproval(ApprovalStatus status) {
+		return planApproval(status, TASK_ID);
+	}
+
+	private PlanApprovalRequest planApproval(ApprovalStatus status, String requestId) {
+		return PlanApprovalRequest.restore("approval-1", requestId,
+			plan(), "hash-1", null, status, status, null, null, null);
+	}
+
+	private com.aidevos.orchestrator.plan.Plan plan() {
+		return new com.aidevos.orchestrator.plan.Plan("plan-1", 1, "goal",
+			com.aidevos.orchestrator.plan.PlanStatus.DRAFT, List.of(),
+			List.of(), null, Instant.now());
+	}
+
+	private void stubApproval(PlanApprovalRequest approval) {
+		when(planApprovalService.get("approval-1")).thenReturn(approval);
+	}
+
+	private void stubNoApproval() {
+		when(planApprovalService.get("approval-1")).thenReturn(null);
+	}
 
 	private PlanRun planRun(PlanRunStatus status) {
 		PlanRun run = mock(PlanRun.class);
@@ -661,11 +696,190 @@ class RecoveryProjectionServiceTest {
 
 		assertEquals(ProgressState.BLOCKED, projection.progressState(),
 			"§十二：数据不一致 -> BLOCKED，fail-closed");
-		assertEquals("STATE_CORRUPTION", projection.blocker().code());
-		assertEquals(1, projection.allowedActions().size());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
+		// WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1：只允许只读探查与人工取消
+		assertEquals(3, projection.allowedActions().size());
 		assertEquals(RecoveryActionType.VIEW_DETAILS,
 			projection.allowedActions().get(0).action());
 		assertTrue(projection.allowedActions().get(0).enabled());
+		assertTrue(find(projection.allowedActions(), RecoveryActionType.REFRESH).enabled());
+		assertTrue(find(projection.allowedActions(), RecoveryActionType.CANCEL).enabled());
+	}
+
+	// ==================== WORKFLOW-TIMELINE-DEPENDENCY-AND-PARALLEL-GATE-V1 ====================
+
+	/** PlanRun 存在（approval 已 CONSUMED）即 PLAN_APPROVAL 完成——即使 PlanRun FAILED。 */
+	@Test
+	void consumedApprovalRemainsCompletedWhenPlanRunFailed() {
+		// completedProjection 场景：任务已终态，PlanRun 存在但执行失败（approval 早已消费）。
+		TaskRecord task = task(TaskStatus.COMPLETED, "pr-1");
+		stubTask(task);
+		ExecutionWorkspace workspace = new ExecutionWorkspace("ws-exec", TASK_ID, "p-1",
+			"w-1", "/src", "/exec", "git-worktree", ExecutionWorkspaceStatus.READY,
+			"base", Instant.now(), Instant.now());
+		stubPreDelivery(planRun(PlanRunStatus.FAILED), executionDetail("SUCCESS", null, null),
+			workspace, review(true));
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		RecoveryPoint point = projection.recoveryPoint();
+		assertTrue(point.completedStages().contains(Stage.PLANNING),
+			"PLANNING 必须 completed（planRun 存在）");
+		assertTrue(point.completedStages().contains(Stage.PLAN_APPROVAL),
+			"PLAN_APPROVAL 必须 completed（approval 已消费，PlanRun 存在）——"
+			+ "修复前误用 PlanRun.status==SUCCESS 导致 NOT_STARTED 投影错误");
+	}
+
+	/** READ_WRITE Workspace 先于 Approval（PlanRun 缺失）准备 → STATE_INCONSISTENCY。 */
+	@Test
+	void workspaceBeforeApprovalProjectsStateInconsistency() {
+		TaskRecord task = task(TaskStatus.PLANNING);
+		stubTask(task);
+		ExecutionWorkspace workspace = new ExecutionWorkspace("ws-exec", TASK_ID, "p-1",
+			"w-1", "/src", "/exec", "git-worktree", ExecutionWorkspaceStatus.READY,
+			"base", Instant.now(), Instant.now());
+		// planRun 缺失（approval 未发生）但 workspace 已 READY → 非法组合
+		stubNoApproval();
+		when(planRunRepository.get("pr-1")).thenReturn(null);
+		when(executionRecordQueryService.getAll(null, TASK_ID)).thenReturn(List.of());
+		when(promotionService.findWorkspace(TASK_ID)).thenReturn(workspace);
+		when(changeService.getChangesByTask(TASK_ID)).thenReturn(List.of());
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.BLOCKED, projection.progressState());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
+		assertTrue(projection.blocker().detail().contains("approval missing"),
+			"conflicting evidence 必须明确，实际=" + projection.blocker().detail());
+		assertTrue(find(projection.allowedActions(), RecoveryActionType.VIEW_DETAILS).enabled());
+		assertTrue(find(projection.allowedActions(), RecoveryActionType.REFRESH).enabled());
+		assertTrue(find(projection.allowedActions(), RecoveryActionType.CANCEL).enabled());
+		assertEquals(null, find(projection.allowedActions(), RecoveryActionType.RETRY),
+			"STATE_INCONSISTENCY 时禁止 Retry/Resume");
+	}
+
+	// ==================== WORKFLOW-TIMELINE V2：审批 Authority 映射 ====================
+
+	/** 1. Approval PENDING → PLAN_APPROVAL WAITING_HUMAN（不在 completedStages）。 */
+	@Test
+	void pendingApprovalProjectsWaitingHuman() {
+		TaskRecord task = task(TaskStatus.PLANNING);
+		stubTask(task);
+		stubApproval(planApproval(ApprovalStatus.PENDING));
+		when(planRunRepository.get("pr-1")).thenReturn(null);
+		when(executionRecordQueryService.getAll(null, TASK_ID)).thenReturn(List.of());
+		when(promotionService.findWorkspace(TASK_ID)).thenReturn(null);
+		when(changeService.getChangesByTask(TASK_ID)).thenReturn(List.of());
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(Stage.PLAN_APPROVAL, projection.currentStage());
+		assertEquals(ProgressState.WAITING_HUMAN, projection.progressState());
+		assertTrue(find(projection.allowedActions(), RecoveryActionType.APPROVE_PLAN).enabled());
+		assertFalse(projection.recoveryPoint().completedStages().contains(Stage.PLAN_APPROVAL),
+			"PENDING 不得投影 COMPLETED");
+	}
+
+	/** 3. Approval REJECTED → PLAN_APPROVAL FAILED_TERMINAL。 */
+	@Test
+	void rejectedApprovalProjectsFailed() {
+		TaskRecord task = task(TaskStatus.PLANNING);
+		stubTask(task);
+		stubApproval(planApproval(ApprovalStatus.REJECTED));
+		when(planRunRepository.get("pr-1")).thenReturn(null);
+		when(executionRecordQueryService.getAll(null, TASK_ID)).thenReturn(List.of());
+		when(promotionService.findWorkspace(TASK_ID)).thenReturn(null);
+		when(changeService.getChangesByTask(TASK_ID)).thenReturn(List.of());
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(Stage.PLAN_APPROVAL, projection.currentStage());
+		assertEquals(ProgressState.FAILED_TERMINAL, projection.progressState());
+		assertFalse(projection.recoveryPoint().completedStages().contains(Stage.PLAN_APPROVAL));
+	}
+
+	/** 4. 无审批记录 + 无下游实体 → PLAN_APPROVAL NOT_STARTED（completedStages 不含）。 */
+	@Test
+	void missingApprovalWithoutDownstreamStaysNotStarted() {
+		TaskRecord task = task(TaskStatus.PLANNING);
+		stubTask(task);
+		stubNoApproval();
+		when(planRunRepository.get("pr-1")).thenReturn(null);
+		when(executionRecordQueryService.getAll(null, TASK_ID)).thenReturn(List.of());
+		when(promotionService.findWorkspace(TASK_ID)).thenReturn(null);
+		when(changeService.getChangesByTask(TASK_ID)).thenReturn(List.of());
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertFalse(projection.recoveryPoint().completedStages().contains(Stage.PLAN_APPROVAL));
+		assertFalse(projection.recoveryPoint().completedStages().contains(Stage.PLANNING));
+	}
+
+	/** 5. 无审批记录 + PlanRun 存在 → STATE_INCONSISTENCY（不得用下游反推上游）。 */
+	@Test
+	void missingApprovalWithPlanRunProjectsInconsistency() {
+		TaskRecord task = task(TaskStatus.RUNNING, "pr-1");
+		stubTask(task);
+		stubNoApproval();
+		stubPreDelivery(planRun(PlanRunStatus.RUNNING), null, null, null);
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.BLOCKED, projection.progressState());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
+		assertTrue(projection.blocker().detail().contains("approval record missing"));
+	}
+
+	/** 6. Approval PENDING + Workspace READY → STATE_INCONSISTENCY。 */
+	@Test
+	void pendingApprovalWithWorkspaceProjectsInconsistency() {
+		TaskRecord task = task(TaskStatus.PLANNING);
+		stubTask(task);
+		stubApproval(planApproval(ApprovalStatus.PENDING));
+		ExecutionWorkspace workspace = new ExecutionWorkspace("ws-exec", TASK_ID, "p-1",
+			"w-1", "/src", "/exec", "git-worktree", ExecutionWorkspaceStatus.READY,
+			"base", Instant.now(), Instant.now());
+		when(planRunRepository.get("pr-1")).thenReturn(null);
+		when(executionRecordQueryService.getAll(null, TASK_ID)).thenReturn(List.of());
+		when(promotionService.findWorkspace(TASK_ID)).thenReturn(workspace);
+		when(changeService.getChangesByTask(TASK_ID)).thenReturn(List.of());
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.BLOCKED, projection.progressState());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
+		assertTrue(projection.blocker().detail().contains("approval=PENDING"));
+	}
+
+	/** 7. Approval REJECTED + Execution 存在 → STATE_INCONSISTENCY。 */
+	@Test
+	void rejectedApprovalWithExecutionProjectsInconsistency() {
+		TaskRecord task = task(TaskStatus.RUNNING, "pr-1");
+		stubTask(task);
+		stubApproval(planApproval(ApprovalStatus.REJECTED));
+		stubPreDelivery(planRun(PlanRunStatus.RUNNING),
+			executionDetail("FAILED", "CODE", "boom"), null, null);
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.BLOCKED, projection.progressState());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
+		assertTrue(projection.blocker().detail().contains("approval=REJECTED"));
+	}
+
+	/** 8. 历史审批（requestId != taskId）误连当前 Task → STATE_INCONSISTENCY。 */
+	@Test
+	void historicalApprovalMismatchProjectsInconsistency() {
+		TaskRecord task = task(TaskStatus.RUNNING, "pr-1");
+		stubTask(task);
+		stubApproval(planApproval(ApprovalStatus.CONSUMED, "other-task"));
+		stubPreDelivery(planRun(PlanRunStatus.RUNNING), null, null, null);
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.BLOCKED, projection.progressState());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
+		assertTrue(projection.blocker().detail().contains("does not match task"));
 	}
 
 	// ==================== 新测试 1：VALIDATION 结构化 blocker ====================
@@ -896,8 +1110,9 @@ class RecoveryProjectionServiceTest {
 		assertEquals(Stage.COMPLETE, projection.currentStage());
 		assertNull(projection.blocker());
 		assertTrue(projection.allowedActions().isEmpty());
-		assertEquals(List.of(Stage.CHANGE, Stage.VALIDATION, Stage.QUALITY_GATE, Stage.COMMIT,
-			Stage.REMOTE_PUSH, Stage.PULL_REQUEST, Stage.CI),
+		assertEquals(List.of(Stage.PLANNING, Stage.PLAN_APPROVAL, Stage.CHANGE,
+			Stage.VALIDATION, Stage.QUALITY_GATE, Stage.COMMIT, Stage.REMOTE_PUSH,
+			Stage.PULL_REQUEST, Stage.CI),
 			projection.recoveryPoint().completedStages());
 	}
 
@@ -920,8 +1135,8 @@ class RecoveryProjectionServiceTest {
 		RecoveryProjection projection = service.getProjection(TASK_ID);
 
 		assertEquals(ProgressState.BLOCKED, projection.progressState());
-		assertEquals("STATE_CORRUPTION", projection.blocker().code());
-		assertEquals(1, projection.allowedActions().size());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
+		assertEquals(3, projection.allowedActions().size());
 		assertEquals(RecoveryActionType.VIEW_DETAILS,
 			projection.allowedActions().get(0).action());
 	}
@@ -1038,8 +1253,8 @@ class RecoveryProjectionServiceTest {
 
 		assertEquals(ProgressState.BLOCKED, projection.progressState(),
 			"READ_WRITE execution SUCCESS 但 workspace missing -> fail-closed");
-		assertEquals("STATE_CORRUPTION", projection.blocker().code());
-		assertEquals(1, projection.allowedActions().size());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
+		assertEquals(3, projection.allowedActions().size());
 	}
 
 	// ==================== RUNTIME-RELIABILITY-V2 测试：execution 未完成时 REVIEW 不得越级 ====================
@@ -1168,7 +1383,7 @@ class RecoveryProjectionServiceTest {
 
 		assertEquals(ProgressState.BLOCKED, projection.progressState(),
 			"task SUCCESS 但无 execution record -> fail-closed");
-		assertEquals("STATE_CORRUPTION", projection.blocker().code());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
 	}
 
 	// ==================== V1-E fixtures ====================
@@ -1410,8 +1625,8 @@ class RecoveryProjectionServiceTest {
 
 		assertEquals(ProgressState.BLOCKED, projection.progressState(),
 			"RUNNING + completedAt 并存 -> STATE_CORRUPTION（不是 stall）");
-		assertEquals("STATE_CORRUPTION", projection.blocker().code());
-		assertEquals(1, projection.allowedActions().size());
+		assertEquals("STATE_INCONSISTENCY", projection.blocker().code());
+		assertEquals(3, projection.allowedActions().size());
 	}
 
 	// ==================== RUNTIME-RELIABILITY-V1：CI poll 证据 ====================
