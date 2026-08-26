@@ -23,7 +23,7 @@ public class NetworkAwareHttpClientFactory {
 		HttpClient.Builder builder=HttpClient.newBuilder().connectTimeout(timeout);
 		if(s.getMode()==ProxyMode.DIRECT) builder.proxy(new RuntimeProxySelector(null,null,null,proxyEnvironment));
 		else if(s.getMode()==ProxyMode.SYSTEM) {ProxySelector system=ProxySelector.getDefault();if(system!=null)builder.proxy(system);}
-		else {Map<String,String> env=proxyEnvironment.environment();URI http=uri(env.get("HTTP_PROXY"));URI https=uri(env.get("HTTPS_PROXY"));URI socks=uri(env.get("ALL_PROXY"));builder.proxy(new RuntimeProxySelector(http,https,socks,proxyEnvironment));builder.authenticator(new ProxyAuthenticator(Arrays.asList(http,https,socks)));}
+		else {Map<String,String> env=proxyEnvironment.environment();URI http=uri(env.get("HTTP_PROXY"));URI https=uri(env.get("HTTPS_PROXY"));URI socks=uri(env.get("ALL_PROXY"));List<URI> proxies=Arrays.asList(http,https,socks);builder.proxy(new RuntimeProxySelector(http,https,socks,proxyEnvironment));if(proxies.stream().filter(Objects::nonNull).anyMatch(value->value.getUserInfo()!=null))builder.authenticator(new ProxyAuthenticator(proxies));}
 		return builder.build();
 	}
 	private URI uri(String value){return value==null||value.isBlank()?null:URI.create(value);}
