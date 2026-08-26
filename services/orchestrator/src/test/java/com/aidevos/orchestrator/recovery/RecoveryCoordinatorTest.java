@@ -15,9 +15,7 @@ import com.aidevos.orchestrator.diagnosis.FailureCategory;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosis;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosisService;
 import com.aidevos.orchestrator.diagnosis.RecommendedAction;
-import com.aidevos.orchestrator.execution.ExecutionEngine;
-import com.aidevos.orchestrator.execution.ExecutionResult;
-import com.aidevos.orchestrator.model.TaskDefinition;
+import com.aidevos.orchestrator.plan.run.PlanRun;
 import com.aidevos.orchestrator.persistence.postgresql.FakeDocumentDataSource;
 import com.aidevos.orchestrator.persistence.postgresql.PostgresDocumentStore;
 import com.aidevos.orchestrator.recovery.RecoveryAttempt.AttemptStatus;
@@ -55,7 +53,6 @@ class RecoveryCoordinatorTest {
 	private FailureDiagnosisService diagnosisService;
 	private TaskCenterService taskCenterService;
 	private DeliveryPipelineService deliveryPipelineService;
-	private ExecutionEngine executionEngine;
 	private RecoveryCoordinator coordinator;
 	private InMemoryRecoveryAttemptRepository repository;
 
@@ -69,15 +66,14 @@ class RecoveryCoordinatorTest {
 		when(task.getStatus()).thenReturn(TaskStatus.RUNNING);
 		when(taskCenterService.getTask(TASK_ID)).thenReturn(Optional.of(task));
 		deliveryPipelineService = mock(DeliveryPipelineService.class);
-		executionEngine = mock(ExecutionEngine.class);
 		repository = new InMemoryRecoveryAttemptRepository();
 		coordinator = new RecoveryCoordinator(new RecoveryPolicy(), repository,
 			diagnosisService, auditService);
 		coordinator.setTaskCenterService(taskCenterService);
 		coordinator.setDeliveryPipelineService(deliveryPipelineService);
-		coordinator.setExecutionEngine(executionEngine);
-		TaskDefinition definition = mock(TaskDefinition.class);
-		coordinator.setTaskDefinitionResolverForTests(taskId -> definition);
+		PlanRun retriedRun = mock(PlanRun.class);
+		when(retriedRun.getId()).thenReturn("run-1");
+		when(taskCenterService.retryExecution(TASK_ID)).thenReturn(retriedRun);
 	}
 
 	private FailureDiagnosis diagnosis(String errorCode, FailureCategory category,
@@ -97,20 +93,11 @@ class RecoveryCoordinatorTest {
 		return pipeline;
 	}
 
-	private ExecutionResult successResult() {
-		ExecutionResult result = new ExecutionResult();
-		result.setSuccess(true);
-		result.setMessage("ok");
-		return result;
-	}
-
 	/** 1. NETWORK_TRANSIENT → RETRY_EXECUTION → automaticAllowed → attempt 1/1 */
 	@Test
 	void networkTransientRetriesExecutionOnce() {
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis("NETWORK_TRANSIENT",
 			FailureCategory.INFRASTRUCTURE, "EXECUTION", "fp-net", List.of("connection refused")));
-		when(executionEngine.execute(any(TaskDefinition.class))).thenReturn(successResult());
-
 		RecoveryDecision decision = coordinator.decide(TASK_ID);
 		RecoveryAttempt attempt = coordinator.evaluate(TASK_ID);
 
@@ -122,7 +109,7 @@ class RecoveryCoordinatorTest {
 		assertEquals(AttemptStatus.SUCCEEDED, attempt.status());
 		assertEquals(1, attempt.attemptNumber());
 		assertTrue(attempt.automatic());
-		verify(executionEngine, times(1)).execute(any(TaskDefinition.class));
+		verify(taskCenterService, times(1)).retryExecution(TASK_ID);
 	}
 
 	/** 2. PROVIDER_AUTHENTICATION_FAILED → HUMAN_INTERVENTION → automatic=false → executor 未调用 */
@@ -138,7 +125,7 @@ class RecoveryCoordinatorTest {
 		assertEquals(RecoveryAction.HUMAN_INTERVENTION, decision.action());
 		assertFalse(decision.automaticAllowed());
 		assertNull(attempt, "非自动 recovery 不执行");
-		verify(executionEngine, never()).execute(any(TaskDefinition.class));
+		verify(taskCenterService, never()).retryExecution(TASK_ID);
 		verify(deliveryPipelineService, never()).advance(anyString());
 	}
 
@@ -153,7 +140,7 @@ class RecoveryCoordinatorTest {
 
 		assertEquals(RecoveryAction.HUMAN_INTERVENTION, decision.action());
 		assertFalse(decision.automaticAllowed());
-		verify(executionEngine, never()).execute(any(TaskDefinition.class));
+		verify(taskCenterService, never()).retryExecution(TASK_ID);
 		verify(deliveryPipelineService, never()).advance(anyString());
 	}
 
@@ -162,7 +149,7 @@ class RecoveryCoordinatorTest {
 	void ciTransientRetriesDeliveryThroughExistingAuthority() {
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis("CI_TRANSIENT",
 			FailureCategory.DELIVERY, "DELIVERY", "fp-ci", List.of("temporarily unavailable")));
-		when(deliveryPipelineService.advance(TASK_ID)).thenReturn(delivery(false));
+		when(deliveryPipelineService.resumeFromFailure(TASK_ID)).thenReturn(delivery(false));
 
 		RecoveryDecision decision = coordinator.decide(TASK_ID);
 		RecoveryAttempt attempt = coordinator.evaluate(TASK_ID);
@@ -170,8 +157,8 @@ class RecoveryCoordinatorTest {
 		assertEquals(RecoveryAction.RETRY_DELIVERY, decision.action());
 		assertTrue(decision.automaticAllowed());
 		assertEquals(AttemptStatus.SUCCEEDED, attempt.status());
-		verify(deliveryPipelineService, times(1)).advance(TASK_ID);
-		verify(executionEngine, never()).execute(any(TaskDefinition.class));
+		verify(deliveryPipelineService, times(1)).resumeFromFailure(TASK_ID);
+		verify(taskCenterService, never()).retryExecution(TASK_ID);
 	}
 
 	/** 5. 同 fingerprint 自动 retry 一次后再次失败 → EXHAUSTED → 不执行第二次 */
@@ -179,7 +166,7 @@ class RecoveryCoordinatorTest {
 	void sameFingerprintExhaustedAfterOneRetry() {
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis("CI_TRANSIENT",
 			FailureCategory.DELIVERY, "DELIVERY", "fp-x", List.of("temporarily unavailable")));
-		when(deliveryPipelineService.advance(TASK_ID)).thenReturn(delivery(true));
+		when(deliveryPipelineService.resumeFromFailure(TASK_ID)).thenReturn(delivery(true));
 
 		RecoveryAttempt first = coordinator.evaluate(TASK_ID);
 		assertEquals(AttemptStatus.FAILED, first.status());
@@ -187,7 +174,7 @@ class RecoveryCoordinatorTest {
 
 		assertEquals(AttemptStatus.EXHAUSTED, second.status(),
 			"同 fingerprint 第二次自动 retry 必须 EXHAUSTED");
-		verify(deliveryPipelineService, times(1)).advance(TASK_ID);
+		verify(deliveryPipelineService, times(1)).resumeFromFailure(TASK_ID);
 	}
 
 	/** 6. fingerprint=A retry 后 fingerprint=B → B 获得独立 decision/budget */
@@ -195,21 +182,21 @@ class RecoveryCoordinatorTest {
 	void changedFingerprintGetsIndependentBudget() {
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis("CI_TRANSIENT",
 			FailureCategory.DELIVERY, "DELIVERY", "fp-a", List.of("temporarily unavailable")));
-		when(deliveryPipelineService.advance(TASK_ID)).thenReturn(delivery(true));
+		when(deliveryPipelineService.resumeFromFailure(TASK_ID)).thenReturn(delivery(true));
 		RecoveryAttempt first = coordinator.evaluate(TASK_ID);
 		assertEquals(AttemptStatus.FAILED, first.status());
 
 		// 第二次失败是新的 fingerprint（如换了一个错误）
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis("CI_TRANSIENT",
 			FailureCategory.DELIVERY, "DELIVERY", "fp-b", List.of("temporarily unavailable")));
-		when(deliveryPipelineService.advance(TASK_ID)).thenReturn(delivery(false));
+		when(deliveryPipelineService.resumeFromFailure(TASK_ID)).thenReturn(delivery(false));
 		RecoveryDecision decisionB = coordinator.decide(TASK_ID);
 		RecoveryAttempt second = coordinator.evaluate(TASK_ID);
 
 		assertEquals("fp-b", decisionB.diagnosisFingerprint());
 		assertEquals(0, decisionB.attempt(), "新 fingerprint 获得独立 budget");
 		assertEquals(AttemptStatus.SUCCEEDED, second.status());
-		verify(deliveryPipelineService, times(2)).advance(TASK_ID);
+		verify(deliveryPipelineService, times(2)).resumeFromFailure(TASK_ID);
 	}
 
 	/** 7. restart 后读取已有 attempt=1/1 → EXHAUSTED → 不再次 retry */
@@ -221,7 +208,7 @@ class RecoveryCoordinatorTest {
 			new PostgresRecoveryAttemptRepository(store);
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis("CI_TRANSIENT",
 			FailureCategory.DELIVERY, "DELIVERY", "fp-r", List.of("temporarily unavailable")));
-		when(deliveryPipelineService.advance(TASK_ID)).thenReturn(delivery(true));
+		when(deliveryPipelineService.resumeFromFailure(TASK_ID)).thenReturn(delivery(true));
 
 		RecoveryCoordinator first = new RecoveryCoordinator(new RecoveryPolicy(),
 			pgRepository, diagnosisService, auditService);
@@ -242,7 +229,7 @@ class RecoveryCoordinatorTest {
 
 		assertEquals(AttemptStatus.EXHAUSTED, after.status(),
 			"重启后 budget 不重置：必须 EXHAUSTED");
-		verify(deliveryPipelineService, times(1)).advance(TASK_ID);
+		verify(deliveryPipelineService, times(1)).resumeFromFailure(TASK_ID);
 	}
 
 	/** 8. WAITING_APPROVAL → no recovery → 不误判 Failure */
@@ -260,5 +247,21 @@ class RecoveryCoordinatorTest {
 			.noneMatch(event -> event.type()
 				== com.aidevos.orchestrator.audit.EventType.RECOVERY_STARTED),
 			"不得产生任何 recovery 执行事件");
+	}
+
+	@Test
+	void explicitRetryHonorsRecoveryAttemptBudget() {
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis("NETWORK_TRANSIENT",
+			FailureCategory.INFRASTRUCTURE, "EXECUTION", "fp-explicit", List.of("timeout")));
+
+		RecoveryAttempt first = coordinator.executeExplicit(TASK_ID,
+			RecoveryAction.RETRY_EXECUTION);
+		RecoveryAttempt second = coordinator.executeExplicit(TASK_ID,
+			RecoveryAction.RETRY_EXECUTION);
+
+		assertNotNull(first);
+		assertEquals(AttemptStatus.SUCCEEDED, first.status());
+		assertNull(second);
+		verify(taskCenterService, times(1)).retryExecution(TASK_ID);
 	}
 }

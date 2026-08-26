@@ -4,7 +4,6 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Function;
 
 import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.audit.EventType;
@@ -15,10 +14,6 @@ import com.aidevos.orchestrator.delivery.DeliveryPipelineService;
 import com.aidevos.orchestrator.delivery.DeliveryStatus;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosis;
 import com.aidevos.orchestrator.diagnosis.FailureDiagnosisService;
-import com.aidevos.orchestrator.execution.ExecutionEngine;
-import com.aidevos.orchestrator.execution.ExecutionResult;
-import com.aidevos.orchestrator.model.TaskDefinition;
-import com.aidevos.orchestrator.plan.schedule.PlanScheduler;
 import com.aidevos.orchestrator.recovery.RecoveryAttempt.AttemptStatus;
 import com.aidevos.orchestrator.taskcenter.TaskCenterService;
 import com.aidevos.orchestrator.taskcenter.TaskRecord;
@@ -45,12 +40,8 @@ public class RecoveryCoordinator {
 	private final AuditService auditService;
 	private volatile TaskCenterService taskCenterService;
 	private volatile DeliveryPipelineService deliveryPipelineService;
-	private volatile PlanScheduler planScheduler;
 	private volatile ValidationService validationService;
 	private volatile ChangeService changeService;
-	private volatile ExecutionEngine executionEngine;
-	/** RETRY_EXECUTION 需要 TaskDefinition：解析器未注入时无安全入口 → 标记失败转人工。 */
-	private volatile Function<String, TaskDefinition> taskDefinitionResolver;
 
 	public RecoveryCoordinator(RecoveryPolicy policy, RecoveryAttemptRepository attempts,
 			FailureDiagnosisService diagnosisService, AuditService auditService) {
@@ -69,26 +60,10 @@ public class RecoveryCoordinator {
 	}
 
 	@Autowired(required = false)
-	public void setPlanScheduler(PlanScheduler value) { this.planScheduler = value; }
-
-	@Autowired(required = false)
 	public void setValidationService(ValidationService value) { this.validationService = value; }
 
 	@Autowired(required = false)
 	public void setChangeService(ChangeService value) { this.changeService = value; }
-
-	@Autowired(required = false)
-	public void setExecutionEngine(ExecutionEngine value) { this.executionEngine = value; }
-
-	public void setTaskDefinitionResolverForTests(Function<String, TaskDefinition> resolver) {
-		this.taskDefinitionResolver = resolver;
-	}
-
-	/** 生产装配：注入 ExecutionTaskDefinitionResolver（从 job snapshot 重建 TaskDefinition）。 */
-	@org.springframework.beans.factory.annotation.Autowired(required = false)
-	public void setTaskDefinitionResolver(ExecutionTaskDefinitionResolver resolver) {
-		this.taskDefinitionResolver = resolver == null ? null : resolver::apply;
-	}
 
 	// ==================== Decision ====================
 
@@ -137,7 +112,7 @@ public class RecoveryCoordinator {
 	 *
 	 * @return 已记录的 RecoveryAttempt；null = 无活动失败或已有并发 recovery 进行中
 	 */
-	public RecoveryAttempt executeExplicit(String taskId, RecoveryAction action) {
+	public synchronized RecoveryAttempt executeExplicit(String taskId, RecoveryAction action) {
 		if (taskId == null || taskId.isBlank()) {
 			throw new IllegalArgumentException("taskId is required");
 		}
@@ -158,6 +133,13 @@ public class RecoveryCoordinator {
 		}
 		int used = usedAutomaticAttempts(taskId, diagnosis.fingerprint(), action);
 		int maxAttempts = Math.max(1, policy.entryFor(diagnosis).maxAttempts());
+		if (used >= maxAttempts) {
+			auditService.taskEvent(EventType.RECOVERY_EXHAUSTED, taskId, null, null,
+				"Explicit recovery budget exhausted for " + action,
+				Map.of("fingerprint", diagnosis.fingerprint(), "action", action.name(),
+					"attempt", used, "maxAttempts", maxAttempts, "explicit", true));
+			return null;
+		}
 		RecoveryDecision decision = new RecoveryDecision(taskId, diagnosis.fingerprint(),
 			diagnosis.source(), diagnosis.stage(), diagnosis.errorCode(),
 			diagnosis.category() == null ? "" : diagnosis.category().name(),
@@ -270,21 +252,13 @@ public class RecoveryCoordinator {
 	}
 
 	private Outcome retryExecution(String taskId) {
-		if (executionEngine == null || taskDefinitionResolver == null) {
+		if (taskCenterService == null) {
 			return new Outcome(false, null,
-				"No execution authority available; manual retry required");
+				"No task center authority available; manual retry required");
 		}
 		try {
-			TaskDefinition definition = taskDefinitionResolver.apply(taskId);
-			if (definition == null) {
-				return new Outcome(false, null,
-					"No task definition resolvable for execution retry");
-			}
-			ExecutionResult result = executionEngine.execute(definition);
-			boolean success = result != null && result.isSuccess();
-			return new Outcome(success, null,
-				success ? "Execution retry succeeded" : "Execution retry failed: "
-					+ (result == null ? "null result" : result.getMessage()));
+			var run = taskCenterService.retryExecution(taskId);
+			return new Outcome(true, run.getId(), "Execution retry scheduled");
 		}
 		catch (RuntimeException exception) {
 			return new Outcome(false, null,

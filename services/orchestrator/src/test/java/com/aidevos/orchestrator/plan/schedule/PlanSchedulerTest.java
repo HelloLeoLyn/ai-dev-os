@@ -1527,6 +1527,10 @@ class PlanSchedulerTest {
 			List.of(aiRun, testRun), NOW, PlanRunStatus.FAILED,
 			"Tool step failed: MAVEN (exit 1)", NOW, NOW);
 		runRepository.save(run);
+		PlanApprovalRequest consumedApproval = approval(plan);
+		consumedApproval.approve("reviewer", NOW);
+		consumedApproval.consume();
+		when(approvalService.get("approval-1")).thenReturn(consumedApproval);
 
 		scheduler.decideIntervention("run-1", "RETRY", "targeted test retry");
 
@@ -1560,7 +1564,8 @@ class PlanSchedulerTest {
 			"ws-1", "task-1", "proj-1", "w-1",
 			"/home/administrator/workspace/ai-dev-os",
 			"/tmp/ai-dev-os-worktrees/task-1",
-			"git-worktree", ExecutionWorkspaceStatus.READY, "base-rev", NOW, NOW));
+			"git-worktree", "ai-dev-os/task/task-1", ExecutionWorkspaceStatus.READY,
+			"base-rev", NOW, NOW));
 		InMemoryPlanRunRepository runRepository = new InMemoryPlanRunRepository();
 		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
 			replanRequestService, runRepository, Clock.fixed(NOW, ZoneOffset.UTC));
@@ -1600,6 +1605,10 @@ class PlanSchedulerTest {
 			List.of(aiRun, testRun), NOW, PlanRunStatus.FAILED,
 			"Tool step failed: MAVEN (exit 1)", NOW, NOW);
 		runRepository.save(run);
+		PlanApprovalRequest consumedApproval = approval(plan);
+		consumedApproval.approve("reviewer", NOW);
+		consumedApproval.consume();
+		when(approvalService.get("approval-1")).thenReturn(consumedApproval);
 
 		scheduler.decideIntervention("run-1", "RETRY", "targeted test retry");
 

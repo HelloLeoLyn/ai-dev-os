@@ -288,6 +288,33 @@ public class TaskCenterService {
 		return task;
 	}
 
+	/** Canonical bridge from Task authority to the existing PlanScheduler retry state machine. */
+	public PlanScheduler.RetryEligibility retryEligibility(String taskId) {
+		TaskRecord task = repository.get(taskId);
+		if (task == null) {
+			return PlanScheduler.RetryEligibility.denied("Task not found");
+		}
+		if (planScheduler == null) {
+			return PlanScheduler.RetryEligibility.denied("Plan scheduler is not configured");
+		}
+		if (task.getPlanRunId() == null || task.getPlanRunId().isBlank()) {
+			return PlanScheduler.RetryEligibility.denied("Task has no plan run");
+		}
+		return planScheduler.retryEligibility(task.getPlanRunId());
+	}
+
+	public PlanRun retryExecution(String taskId) {
+		TaskRecord task = requireTask(taskId);
+		if (planScheduler == null) {
+			throw new IllegalStateException("Plan scheduler is not configured");
+		}
+		if (task.getPlanRunId() == null || task.getPlanRunId().isBlank()) {
+			throw new IllegalStateException("Task has no plan run");
+		}
+		return planScheduler.decideIntervention(task.getPlanRunId(), "RETRY",
+			"Recovery retry for task " + taskId);
+	}
+
 	public synchronized TaskRecord reject(String taskId, String approver, String reason) {
 		TaskRecord task = requireTask(taskId);
 		PlanApprovalRequest approval = requireTaskApproval(task);

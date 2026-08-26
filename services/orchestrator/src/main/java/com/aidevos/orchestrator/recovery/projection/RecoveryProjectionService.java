@@ -1617,8 +1617,7 @@ public class RecoveryProjectionService {
 					action(RecoveryActionType.REFRESH, true, "Re-read the projection"),
 					action(RecoveryActionType.CANCEL, true, "Cancel the task (destructive)")));
 				if (retryable) {
-					actions.add(1, action(RecoveryActionType.RETRY, true,
-						"Retry execution via RecoveryCoordinator (budgeted)"));
+					actions.add(1, retryAction(task));
 				}
 				Budget budget = budgetFor(task, diagnosis, actions);
 				actions = applyBudget(actions, budget);
@@ -2071,8 +2070,7 @@ public class RecoveryProjectionService {
 				actions.add(action(RecoveryActionType.RESUME, true,
 					"Resume delivery; CI is re-entered by delivery authority"));
 			} else {
-				actions.add(action(RecoveryActionType.RETRY, true,
-					"Generic retry routed to RecoveryCoordinator by diagnosis"));
+				actions.add(retryAction(task));
 			}
 		} else {
 			actions.add(action(RecoveryActionType.RESUME, false,
@@ -2087,6 +2085,16 @@ public class RecoveryProjectionService {
 				"Cancel the task (destructive)"));
 		}
 		return actions;
+	}
+
+	private AllowedAction retryAction(TaskRecord task) {
+		var eligibility = taskCenterService.retryEligibility(task.getTaskId());
+		boolean enabled = eligibility != null && eligibility.eligible();
+		String reason = enabled
+			? "Retry failed plan step through canonical PlanScheduler"
+			: eligibility == null ? "Canonical retry eligibility is unavailable"
+				: eligibility.reason();
+		return action(RecoveryActionType.RETRY, enabled, reason);
 	}
 
 	private List<AllowedAction> terminalActions(TaskRecord task, Stage stage) {

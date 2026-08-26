@@ -29,6 +29,7 @@ import com.aidevos.orchestrator.executor.AgentExecutor;
 import com.aidevos.orchestrator.workspace.git.GitCommandExecutor;
 import com.aidevos.orchestrator.model.AgentDefinition;
 import com.aidevos.orchestrator.model.TaskDefinition;
+import com.aidevos.orchestrator.plan.run.PlanRun;
 import com.aidevos.orchestrator.pr.PullRequestService;
 import com.aidevos.orchestrator.qualitygate.QualityGateDecision;
 import com.aidevos.orchestrator.qualitygate.QualityGateResult;
@@ -77,7 +78,6 @@ class RecoveryAutoTriggerTest {
 	private FailureDiagnosisService diagnosisService;
 	private TaskCenterService taskCenterService;
 	private DeliveryPipelineService deliveryPipelineService;
-	private ExecutionEngine recoveryExecutionEngine;
 	private RecoveryCoordinator coordinator;
 	private InMemoryRecoveryAttemptRepository recoveryRepository;
 	private AuditService auditService;
@@ -90,14 +90,13 @@ class RecoveryAutoTriggerTest {
 		TaskRecord task = mock(TaskRecord.class);
 		when(task.getStatus()).thenReturn(TaskStatus.RUNNING);
 		when(taskCenterService.getTask(TASK_ID)).thenReturn(Optional.of(task));
-		recoveryExecutionEngine = mock(ExecutionEngine.class);
 		recoveryRepository = new InMemoryRecoveryAttemptRepository();
 		coordinator = new RecoveryCoordinator(new RecoveryPolicy(), recoveryRepository,
 			diagnosisService, auditService);
 		coordinator.setTaskCenterService(taskCenterService);
-		coordinator.setExecutionEngine(recoveryExecutionEngine);
-		TaskDefinition definition = mock(TaskDefinition.class);
-		coordinator.setTaskDefinitionResolverForTests(taskId -> definition);
+		PlanRun retriedRun = mock(PlanRun.class);
+		when(retriedRun.getId()).thenReturn("run-1");
+		when(taskCenterService.retryExecution(TASK_ID)).thenReturn(retriedRun);
 	}
 
 	private FailureDiagnosis diagnosis(String errorCode, FailureCategory category,
@@ -119,11 +118,6 @@ class RecoveryAutoTriggerTest {
 	void executionTransientFailureAutoTriggersRetryOnce() throws Exception {
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis("NETWORK_TRANSIENT",
 			FailureCategory.INFRASTRUCTURE, "EXECUTION", "fp-exec-net"));
-		ExecutionResult retryResult = new ExecutionResult();
-		retryResult.setSuccess(true);
-		retryResult.setMessage("ok");
-		when(recoveryExecutionEngine.execute(any(TaskDefinition.class))).thenReturn(retryResult);
-
 		// 真实 ExecutionEngine（失败落点）+ spy coordinator
 		AgentResolver agentResolver = mock(AgentResolver.class);
 		AgentExecutor executor = mock(AgentExecutor.class);
@@ -153,7 +147,7 @@ class RecoveryAutoTriggerTest {
 		assertEquals(AttemptStatus.SUCCEEDED, attempt.status());
 		assertEquals(1, attempt.attemptNumber());
 		assertEquals(1, attempt.maxAttempts());
-		verify(recoveryExecutionEngine, times(1)).execute(any(TaskDefinition.class));
+		verify(taskCenterService, times(1)).retryExecution(TASK_ID);
 	}
 
 	/** 2. Validation TEST_FAILED → hook 调用但 policy 不执行 retry */
@@ -169,7 +163,7 @@ class RecoveryAutoTriggerTest {
 
 		assertTrue(recoveryRepository.list().isEmpty(),
 			"TEST_FAILED 不允许自动 retry：不得产生 attempt");
-		verify(recoveryExecutionEngine, never()).execute(any(TaskDefinition.class));
+		verify(taskCenterService, never()).retryExecution(TASK_ID);
 	}
 
 	/** 3. Delivery CI_TRANSIENT → 自动 RETRY_DELIVERY */

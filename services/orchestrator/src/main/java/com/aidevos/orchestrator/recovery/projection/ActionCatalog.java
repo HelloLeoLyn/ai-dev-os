@@ -42,7 +42,7 @@ public class ActionCatalog {
 		Map.entry(RecoveryActionType.REJECT, new ActionSpec(RecoveryActionType.REJECT,
 			true, false, false, "按 currentStage 路由：QUALITY_GATE -> QualityGateService.reject；REMOTE_PUSH -> RemotePushApprovalService.reject；其余 fail-closed", null)),
 		Map.entry(RecoveryActionType.RETRY, new ActionSpec(RecoveryActionType.RETRY,
-			true, false, false, "RecoveryCoordinator.executeExplicit(RETRY_EXECUTION)", RecoveryAction.RETRY_EXECUTION)),
+			true, false, false, "RecoveryCoordinator -> TaskCenterService.retryExecution -> PlanScheduler.decideIntervention(RETRY)", RecoveryAction.RETRY_EXECUTION)),
 		Map.entry(RecoveryActionType.RESUME, new ActionSpec(RecoveryActionType.RESUME,
 			true, false, false, "RecoveryCoordinator.executeExplicit(RETRY_DELIVERY) -> DeliveryPipelineService.resumeFromFailure + advance", RecoveryAction.RETRY_DELIVERY)),
 		Map.entry(RecoveryActionType.RETRY_VALIDATION, new ActionSpec(RecoveryActionType.RETRY_VALIDATION,

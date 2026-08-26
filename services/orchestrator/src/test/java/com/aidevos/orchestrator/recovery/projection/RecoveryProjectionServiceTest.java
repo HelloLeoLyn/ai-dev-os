@@ -131,6 +131,8 @@ class RecoveryProjectionServiceTest {
 		when(recoveryAttemptRepository.findByFingerprint(org.mockito.ArgumentMatchers.any(),
 			org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
 			.thenReturn(List.of());
+		when(taskCenterService.retryEligibility(org.mockito.ArgumentMatchers.anyString()))
+			.thenReturn(com.aidevos.orchestrator.plan.schedule.PlanScheduler.RetryEligibility.allowed());
 	}
 
 	// ==================== fixtures ====================
@@ -1190,6 +1192,31 @@ class RecoveryProjectionServiceTest {
 			"willRerun 覆盖后续主链（不会把 Coding 说成不重跑）");
 		assertTrue(projection.progressEvidence().lastError() != null
 			&& projection.progressEvidence().lastError().contains("connection reset"));
+	}
+
+	@Test
+	void executionRetryIsDisabledWhenCanonicalEligibilityDeniesIt() {
+		TaskRecord task = task(TaskStatus.CODING, "pr-1");
+		stubTask(task);
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(null);
+		stubPreDelivery(planRun(PlanRunStatus.SUCCESS),
+			executionDetail("FAILED", "NETWORK_ERROR", "connection reset"),
+			workspace(ExecutionWorkspaceStatus.READY), null);
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
+			"EXECUTION", "Execution", null, "NETWORK_ERROR", null, "NETWORK_ERROR",
+			FailureCategory.UNKNOWN, "network error", "connection reset", List.of(),
+			RecommendedAction.RETRY, true, "fp", Instant.now(), false, 1,
+			Instant.now(), Instant.now()));
+		when(taskCenterService.retryEligibility(TASK_ID)).thenReturn(
+			com.aidevos.orchestrator.plan.schedule.PlanScheduler.RetryEligibility.denied(
+				"Execution workspace is not reusable"));
+
+		AllowedAction retry = find(service.getProjection(TASK_ID).allowedActions(),
+			RecoveryActionType.RETRY);
+
+		assertNotNull(retry);
+		assertFalse(retry.enabled());
+		assertEquals("Execution workspace is not reusable", retry.reason());
 	}
 
 	// ==================== V1-D 新测试 3：EXECUTION deterministic -> HUMAN_REQUIRED ====================

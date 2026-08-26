@@ -37,6 +37,7 @@ import com.aidevos.orchestrator.execution.tool.ToolExecutionResult;
 import com.aidevos.orchestrator.execution.tool.ToolWorkingDirectoryResolver;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspace;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService;
+import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceStatus;
 import com.aidevos.orchestrator.execution.system.SystemActionContext;
 import com.aidevos.orchestrator.execution.system.SystemActionResult;
 import com.aidevos.orchestrator.execution.system.SystemStepService;
@@ -79,6 +80,16 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class PlanScheduler {
+
+	public record RetryEligibility(boolean eligible, String reason) {
+		public static RetryEligibility allowed() {
+			return new RetryEligibility(true, "Retry is available");
+		}
+
+		public static RetryEligibility denied(String reason) {
+			return new RetryEligibility(false, reason);
+		}
+	}
 
 	private static final long POLL_MILLIS = 25;
 	private static final Duration COORDINATOR_LEASE = Duration.ofSeconds(30);
@@ -261,14 +272,29 @@ public class PlanScheduler {
 	 * the run permanently. The recommended action is never executed
 	 * automatically.
 	 */
-	public PlanRun decideIntervention(String runId, String action, String comment) {
+	public synchronized PlanRun decideIntervention(String runId, String action, String comment) {
+		String normalized = action == null ? "" : action.trim().toUpperCase();
+		if ("RETRY".equals(normalized)) {
+			Instant now = Instant.now(clock);
+			Optional<PlanRun> claimed = runRepository.claimCoordinator(runId, coordinatorId, now,
+				COORDINATOR_LEASE);
+			if (claimed.isEmpty()) {
+				throw new IllegalStateException("A retry is already running");
+			}
+			PlanRun run = claimed.get();
+			long token = run.getCoordinatorToken();
+			try {
+				return retryIntervention(run, comment);
+			}
+			finally {
+				runRepository.releaseCoordinator(runId, coordinatorId, token);
+			}
+		}
 		PlanRun run = runRepository.get(runId);
 		if (run == null) {
 			throw new IllegalArgumentException("Plan run not found: " + runId);
 		}
-		String normalized = action == null ? "" : action.trim().toUpperCase();
 		return switch (normalized) {
-			case "RETRY" -> retryIntervention(run, comment);
 			case "REPLAN" -> replanIntervention(run, comment);
 			case "ABORT" -> abortIntervention(run, comment);
 			default -> throw new IllegalArgumentException(
@@ -276,16 +302,64 @@ public class PlanScheduler {
 		};
 	}
 
+	/**
+	 * Canonical, read-only authority for execution retry availability.
+	 */
+	public RetryEligibility retryEligibility(String runId) {
+		PlanRun run = runRepository.get(runId);
+		if (run == null) {
+			return RetryEligibility.denied("Plan run not found");
+		}
+		return retryEligibility(run);
+	}
+
+	private RetryEligibility retryEligibility(PlanRun run) {
+		if (run.getStatus() != PlanRunStatus.NEEDS_INTERVENTION
+				&& run.getStatus() != PlanRunStatus.FAILED) {
+			return RetryEligibility.denied(
+				"Plan run cannot be retried from state: " + run.getStatus());
+		}
+		if (run.getSteps().stream().noneMatch(step -> step.getStatus() == StepRunStatus.FAILED)) {
+			return RetryEligibility.denied("No failed step to retry");
+		}
+		if (run.getSteps().stream().anyMatch(step -> step.getStatus() == StepRunStatus.RUNNING)) {
+			return RetryEligibility.denied("A retry is already running");
+		}
+		PlanApprovalRequest approval = approvalService.get(run.getApprovalId());
+		if (approval == null || (approval.getStatus() != ApprovalStatus.APPROVED
+				&& approval.getStatus() != ApprovalStatus.CONSUMED)) {
+			return RetryEligibility.denied("Plan approval is not reusable");
+		}
+		String exceeded = ExecutionLimits.resolve(plannerMetadata(run))
+			.exceeded(executionState(run));
+		if (exceeded != null) {
+			return RetryEligibility.denied("Execution budget exhausted: " + exceeded);
+		}
+		if ("READ_WRITE".equals(plannerMetadata(run).get("executionMode"))) {
+			if (executionWorkspaceService == null) {
+				return RetryEligibility.denied("Execution workspace authority is unavailable");
+			}
+			ExecutionWorkspace workspace = executionWorkspaceService
+				.findByTaskId(run.getOriginalTaskId());
+			if (workspace == null || workspace.getStatus() != ExecutionWorkspaceStatus.READY
+					|| workspace.getExecutionWorkspace() == null
+					|| workspace.getExecutionWorkspace().isBlank()
+					|| workspace.getExecutionBranch() == null
+					|| workspace.getExecutionBranch().isBlank()) {
+				return RetryEligibility.denied("Execution workspace is not reusable");
+			}
+		}
+		return RetryEligibility.allowed();
+	}
+
 	private PlanRun retryIntervention(PlanRun run, String comment) {
 		// V1 Final Gate：仅 RETRY 场景允许从 FAILED 恢复（只重跑失败 step）；
 		// REPLAN/ABORT 等其他干预语义保持原样（仅 NEEDS_INTERVENTION）
-		requireRetryable(run);
-		RunExecutionState state = executionState(run);
-		ExecutionLimits limits = ExecutionLimits.resolve(plannerMetadata(run));
-		String exceeded = limits.exceeded(state);
-		if (exceeded != null) {
-			throw new IllegalStateException("Execution budget exhausted: " + exceeded);
+		RetryEligibility eligibility = retryEligibility(run);
+		if (!eligibility.eligible()) {
+			throw new IllegalStateException(eligibility.reason());
 		}
+		RunExecutionState state = executionState(run);
 		StepRun step = run.getSteps().stream()
 			.filter(candidate -> candidate.getStatus() == StepRunStatus.FAILED)
 			.reduce((first, second) -> second)
@@ -398,14 +472,6 @@ public class PlanScheduler {
 		run.markAborted(reason, now);
 		runRepository.save(run);
 		return run;
-	}
-
-	private void requireRetryable(PlanRun run) {
-		PlanRunStatus status = run.getStatus();
-		if (status != PlanRunStatus.NEEDS_INTERVENTION && status != PlanRunStatus.FAILED) {
-			throw new IllegalStateException(
-				"Plan run cannot be retried from state: " + status);
-		}
 	}
 
 	private void requireIntervention(PlanRun run) {

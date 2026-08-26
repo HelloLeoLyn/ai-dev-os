@@ -8,14 +8,14 @@
 | 状态实体 | 唯一写入者 | 主要写入方法 | 说明 |
 |---|---|---|---|
 | TaskRecord | `TaskCenterService` | createTask / approve / reject / cancel / refresh 投影（markPlanning/markFailed/markRunning/markCancelled/markRejected/markApproved/markSuccess） | 终态：SUCCESS / FAILED / REJECTED / CANCELLED |
-| PlanRun / StepRun / StepAttempt | `PlanScheduler` | start / reconcile / retry / intervene / advance / fail | 终态：SUCCESS / FAILED / REPLAN_REQUIRED / NEEDS_INTERVENTION |
+| PlanRun / StepRun / StepAttempt | `PlanScheduler` | start / reconcile / retryEligibility / decideIntervention / advance / fail | RETRY eligibility 与 StepAttempt 创建的唯一 Authority；终态：SUCCESS / FAILED / REPLAN_REQUIRED / NEEDS_INTERVENTION |
 | ExecutionRecord | `ExecutionEngine` | execute / executeDeterministic / executeToolStep（main 仅 3 个 save 点） | AI_STEP / deterministic / TOOL_STEP |
 | ExecutionWorkspace | `ExecutionWorkspaceService` | prepare / markCompleted / markFailed | READY / COMPLETED / FAILED |
 | 审批（Plan/HUMAN_GATE/Tool/QualityGate/Recovery） | `PlanApprovalService` + 各领域服务（共用 `human.HumanApproval` 存储） | approve / reject | PENDING / APPROVED / REJECTED |
 | ChangeSet | `ChangeService` | create / startReview / approve / reject | 见 review-promote-delivery-flow.md |
 | DeliveryPipeline | `DeliveryPipelineService` | advance（poll） | COMPLETE / FAILED / RUNNING |
 | ExecutionWorkspacePromotion | `ExecutionWorkspacePromotionService` | promote | ensureSameRepository + baseRevision diff 守护 |
-| 恢复决策 | `RecoveryCoordinator` | diagnose → project → dispatch | RETRY / RESUME / REPLAN / CANCEL |
+| 恢复决策 | `RecoveryCoordinator` | diagnose → budget → 调用领域 Authority | RETRY 经 TaskCenterService 桥接到 PlanScheduler；不解析 Job snapshot、不直接执行 TaskDefinition |
 | AgentSession / TaskPool / Goal / Optimization | — | — | **已删除**（Phase 1A） |
 
 ## 2. 静态证明（Phase 1A 最终代码）
@@ -25,6 +25,10 @@
 - `TaskRecord` 状态写入：main 中 `task.mark*` 仅存在于 `TaskCenterService`。
 - 执行入口：HTTP POST 仅 TaskController（canonical）与 PlanRunController
   （HUMAN_GATE 审批）；无任何 graph/collab/runtime/orchestrator 执行入口。
+- Execution RETRY 唯一路由：RecoveryActionDispatcher → RecoveryCoordinator →
+  TaskCenterService.retryExecution → PlanScheduler.decideIntervention(RETRY) →
+  JobService/JobWorker → ExecutionEngine。原 Plan/Approval/PlanRun/Workspace/成功 StepRun
+  均复用，TaskRecord 不做 FAILED→RUNNING 状态转换。
 
 ## 3. 当前未闭环项（如实记录，禁止写成已完成）
 
