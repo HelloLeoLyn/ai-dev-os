@@ -671,6 +671,9 @@ public class PlanScheduler {
 			run.markSuccess(Instant.now(clock));
 			return;
 		}
+		if (activeStep(run) != null) {
+			return;
+		}
 		try {
 			prepareExecutionWorkspace(run);
 		}

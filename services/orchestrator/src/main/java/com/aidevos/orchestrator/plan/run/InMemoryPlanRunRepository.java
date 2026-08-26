@@ -49,9 +49,9 @@ public class InMemoryPlanRunRepository implements PlanRunRepository {
 		if (stored == null) {
 			return Optional.empty();
 		}
-		if (stored.getCoordinatorOwner() != null && stored.getCoordinatorExpiresAt() != null
-				&& stored.getCoordinatorExpiresAt().isAfter(now)
-				&& !stored.getCoordinatorOwner().equals(owner)) {
+		if (stored.getCoordinatorOwner() != null
+				&& (stored.getCoordinatorExpiresAt() == null
+					|| stored.getCoordinatorExpiresAt().isAfter(now))) {
 			return Optional.empty();
 		}
 		long token = stored.getCoordinatorToken() + 1;

@@ -90,6 +90,8 @@ class PostgresPlanRunReliabilityIntegrationTest {
 		assertEquals("scheduler-1", claimed.get().getCoordinatorOwner());
 		assertEquals(1, claimed.get().getCoordinatorToken());
 
+		assertTrue(runs.claimCoordinator("run-approval-2", "scheduler-1", now.plusSeconds(5),
+			Duration.ofSeconds(30)).isEmpty());
 		assertTrue(runs.claimCoordinator("run-approval-2", "scheduler-2", now.plusSeconds(10),
 			Duration.ofSeconds(30)).isEmpty());
 
@@ -98,8 +100,11 @@ class PostgresPlanRunReliabilityIntegrationTest {
 			Duration.ofSeconds(30)).isPresent());
 
 		// Held by scheduler-2 until +41s; after expiry scheduler-3 can take over.
-		assertTrue(runs.claimCoordinator("run-approval-2", "scheduler-3", now.plusSeconds(60),
-			Duration.ofSeconds(30)).isPresent());
+		Optional<PlanRun> takeover = runs.claimCoordinator("run-approval-2", "scheduler-3",
+			now.plusSeconds(60), Duration.ofSeconds(30));
+		assertTrue(takeover.isPresent());
+		assertFalse(runs.releaseCoordinator("run-approval-2", "scheduler-2", 2));
+		assertEquals("scheduler-3", runs.get("run-approval-2").getCoordinatorOwner());
 	}
 
 	@Test

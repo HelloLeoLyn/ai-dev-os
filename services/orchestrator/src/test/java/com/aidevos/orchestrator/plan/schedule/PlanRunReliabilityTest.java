@@ -98,6 +98,8 @@ class PlanRunReliabilityTest {
 		assertEquals("scheduler-1", claimed.get().getCoordinatorOwner());
 		assertEquals(1, claimed.get().getCoordinatorToken());
 
+		assertTrue(repository.claimCoordinator(run.getId(), "scheduler-1", NOW.plusSeconds(5),
+			Duration.ofSeconds(30)).isEmpty());
 		assertTrue(repository.claimCoordinator(run.getId(), "scheduler-2", NOW.plusSeconds(10),
 			Duration.ofSeconds(30)).isEmpty());
 
@@ -119,6 +121,8 @@ class PlanRunReliabilityTest {
 
 		assertTrue(takeover.isPresent());
 		assertEquals("scheduler-2", takeover.get().getCoordinatorOwner());
+		assertFalse(repository.releaseCoordinator(run.getId(), "scheduler-1", 1));
+		assertEquals("scheduler-2", repository.get(run.getId()).getCoordinatorOwner());
 	}
 
 	@Test

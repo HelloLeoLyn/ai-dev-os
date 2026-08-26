@@ -10,6 +10,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import com.aidevos.orchestrator.execution.ExecutionEngine;
 import com.aidevos.orchestrator.execution.ExecutionRecordManager;
@@ -165,6 +168,117 @@ class PlanSchedulerTest {
 		assertEquals(PlanRunStatus.SUCCESS, run.getStatus());
 		assertEquals(List.of(StepRunStatus.SUCCESS, StepRunStatus.SUCCESS),
 			run.getSteps().stream().map(step -> step.getStatus()).toList());
+	}
+
+	@Test
+	void startLeaseRejectsConcurrentMonitorReconcile() throws Exception {
+		InMemoryPlanRunRepository runs = new InMemoryPlanRunRepository();
+		CountDownLatch submitted = new CountDownLatch(1);
+		CountDownLatch releaseSubmit = new CountDownLatch(1);
+		org.mockito.Mockito.doAnswer(invocation -> {
+			JobSubmissionResponse response = submit(invocation.getArgument(0),
+				invocation.getArgument(1));
+			submitted.countDown();
+			assertTrue(releaseSubmit.await(5, TimeUnit.SECONDS));
+			return response;
+		}).when(jobService).submit(any(TaskDefinition.class), any(String.class));
+		PlanScheduler concurrent = new PlanScheduler(jobService, new StepTaskFactory(),
+			approvalService, replanRequestService, runs, Clock.fixed(NOW, ZoneOffset.UTC));
+		approve(plan(List.of(step("one", false)), List.of()));
+		try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+			var starting = executor.submit(() -> concurrent.start("approval-1"));
+			assertTrue(submitted.await(5, TimeUnit.SECONDS));
+			concurrent.reconcile();
+			releaseSubmit.countDown();
+			PlanRun run = starting.get(5, TimeUnit.SECONDS);
+			assertEquals(PlanRunStatus.RUNNING, run.getStatus());
+			assertEquals(StepRunStatus.RUNNING, run.getSteps().getFirst().getStatus());
+			assertEquals(1, run.getSteps().getFirst().getAttempts().size());
+			assertEquals(1, submissions.size());
+		}
+	}
+
+	@Test
+	void repeatedReconcileKeepsRunningStepAndSingleAttemptAndJob() {
+		approve(plan(List.of(step("one", false)), List.of()));
+		PlanRun run = scheduler.start("approval-1");
+
+		scheduler.reconcile();
+		scheduler.reconcile();
+
+		assertEquals(PlanRunStatus.RUNNING, run.getStatus());
+		assertEquals(StepRunStatus.RUNNING, run.getSteps().getFirst().getStatus());
+		assertEquals(1, run.getSteps().getFirst().getAttempts().size());
+		assertEquals(1, submissions.size());
+	}
+
+	@Test
+	void successfulAiJobAdvancesPatchAndCompileExactlyOnce() {
+		ToolExecutionService tools = mock(ToolExecutionService.class);
+		List<DeterministicTool> calls = new ArrayList<>();
+		when(tools.execute(any())).thenAnswer(invocation -> {
+			ToolExecutionRequest request = invocation.getArgument(0);
+			calls.add(request.tool());
+			String output = request.tool() == DeterministicTool.PATCH
+				? "diff --git a/Hello.java b/Hello.java" : "BUILD SUCCESS";
+			return new ToolExecutionResult(request.tool(), true, 0, output, null, 5, null);
+		});
+		ExecutionWorkspaceService workspace = mock(ExecutionWorkspaceService.class);
+		when(workspace.findByTaskId("request-1")).thenReturn(new ExecutionWorkspace(
+			"ws-1", "request-1", "proj-1", "w-1",
+			"/home/administrator/workspace/ai-dev-os",
+			"/tmp/ai-dev-os-worktrees/task-request-1", "git-worktree",
+			ExecutionWorkspaceStatus.READY, "base-rev", NOW, NOW));
+		scheduler = new PlanScheduler(jobService, new StepTaskFactory(), approvalService,
+			replanRequestService, new InMemoryPlanRunRepository(),
+			Clock.fixed(NOW, ZoneOffset.UTC));
+		wireTool(tools);
+		scheduler.setExecutionWorkspaceService(workspace);
+
+		PlanStep ai = new PlanStep("ai", "Generate", "Generate proposal", StepStatus.PLANNED,
+			new AgentAssignment("coder", List.of("coding"), List.of()), Map.of(), List.of(),
+			null, null, Map.of(), List.of(new ExpectedArtifact("code-change-proposal",
+				"code-change-proposal.json", "application/json", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
+			StepExecutionType.AI_STEP);
+		PlanStep patch = new PlanStep("patch", "Apply", "Apply proposal", StepStatus.PLANNED,
+			new AgentAssignment("coder", List.of("coding"), List.of()), Map.of(),
+			List.of(new ArtifactReference("ai", "code-change-proposal",
+				"code-change-proposal.json", "proposal", true)), "deterministic", "patch",
+			Map.of("command", "apply"), List.of(new ExpectedArtifact("git-diff",
+				"changes.patch", "text/plain", true, 1)), RetryPolicy.noRetry(),
+			FailurePolicy.STOP_PLAN, false, null, true, StepExecutionType.TOOL_STEP);
+		PlanStep compile = new PlanStep("compile", "Compile", "Compile", StepStatus.PLANNED,
+			new AgentAssignment("coder", List.of("coding"), List.of()), Map.of(), List.of(),
+			"deterministic", "maven", Map.of("command", "compile"), List.of(),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
+			StepExecutionType.TOOL_STEP);
+		Plan plan = planWithMetadata(List.of(ai, patch, compile),
+			List.of(new Dependency("ai", "patch", true),
+				new Dependency("patch", "compile", true)),
+			Map.of("executionMode", "READ_WRITE"));
+		approve(plan);
+
+		PlanRun run = scheduler.start("approval-1");
+		ExecutionResult generated = result(true, false);
+		ExecutionArtifact proposal = new ExecutionArtifact();
+		proposal.setType("code-change-proposal");
+		proposal.setName("code-change-proposal.json");
+		proposal.setMediaType("application/json");
+		proposal.setContent("{\"changes\":[]}");
+		generated.setArtifacts(List.of(proposal));
+		job(0).markSucceeded(generated, "record-ai");
+
+		scheduler.reconcile();
+		scheduler.reconcile();
+		scheduler.reconcile();
+		scheduler.reconcile();
+
+		assertEquals(PlanRunStatus.SUCCESS, run.getStatus(), run.getError());
+		assertEquals(List.of(DeterministicTool.PATCH, DeterministicTool.MAVEN), calls);
+		assertTrue(run.getSteps().stream().allMatch(step -> step.getAttempts().size() == 1));
+		assertEquals("record-ai",
+			run.getSteps().getFirst().getCurrentAttempt().getExecutionRecordId());
 	}
 
 	@Test

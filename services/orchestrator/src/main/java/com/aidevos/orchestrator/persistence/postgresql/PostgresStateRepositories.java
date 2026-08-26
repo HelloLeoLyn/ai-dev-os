@@ -120,14 +120,21 @@ class PostgresPlanRunRepository implements PlanRunRepository {
 	public List<PlanRun> getAll(){return select("SELECT payload,version FROM repository_documents WHERE repository_type='plan-run' ORDER BY created_at,entity_id");}
 	public String findRunIdByApproval(String id){PlanRun run=getByApproval(id);return run==null?null:run.getId();}
 	public Optional<PlanRun> claimCoordinator(String runId,String owner,Instant now,Duration leaseDuration){
-		PlanRun current=get(runId);
-		if(current==null)return Optional.empty();
-		if(current.getCoordinatorOwner()!=null&&current.getCoordinatorExpiresAt()!=null
-				&&current.getCoordinatorExpiresAt().isAfter(now)&&!current.getCoordinatorOwner().equals(owner)){
-			return Optional.empty();
-		}
-		current.applyCoordinatorLease(owner,current.getCoordinatorToken()+1,now.plus(leaseDuration));
-		return saveIfUnchanged(current,current.getVersion())?Optional.of(current):Optional.empty();
+		String sql="UPDATE repository_documents SET "
+			+ "payload=jsonb_set(jsonb_set(jsonb_set(payload,'{coordinatorOwner}',to_jsonb(?::text),true),"
+			+ "'{coordinatorToken}',to_jsonb(COALESCE((payload->>'coordinatorToken')::bigint,0)+1),true),"
+			+ "'{coordinatorExpiresAt}',to_jsonb(?::text),true),version=version+1,updated_at=CURRENT_TIMESTAMP "
+			+ "WHERE repository_type='plan-run' AND entity_id=? AND "
+			+ "((payload->>'coordinatorOwner') IS NULL OR "
+			+ "((payload->>'coordinatorExpiresAt') IS NOT NULL AND "
+			+ "(payload->>'coordinatorExpiresAt')::timestamptz<=?::timestamptz)) RETURNING payload,version";
+		try(Connection connection=dataSource.getConnection();PreparedStatement statement=connection.prepareStatement(sql)){
+			statement.setString(1,owner);statement.setString(2,now.plus(leaseDuration).toString());
+			statement.setString(3,runId);statement.setString(4,now.toString());
+			try(ResultSet result=statement.executeQuery()){
+				return result.next()?Optional.of(read(result)):Optional.empty();
+			}
+		}catch(Exception exception){throw failure("claim run coordinator",exception);}
 	}
 	public boolean releaseCoordinator(String runId,String owner,long token){
 		PlanRun current=get(runId);
