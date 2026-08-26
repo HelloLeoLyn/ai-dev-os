@@ -3,16 +3,22 @@ package com.aidevos.orchestrator.network;
 import java.net.*;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.stereotype.Component;
 
 @Component
 public class NetworkAwareHttpClientFactory {
-	private final ProxyEnvironmentService proxyEnvironment; private final Map<String,HttpClient> clients=new ConcurrentHashMap<>();
+	public record HttpClientObservation(HttpClient client, String cacheKey, Instant createdAt,
+			ProxyMode networkMode, long networkVersion, NetworkRoute proxyRoute) {}
+	private record CachedClient(HttpClient client, Instant createdAt) {}
+	private final ProxyEnvironmentService proxyEnvironment; private final Map<String,CachedClient> clients=new ConcurrentHashMap<>();
 	public NetworkAwareHttpClientFactory(ProxyEnvironmentService proxyEnvironment){this.proxyEnvironment=proxyEnvironment;}
-	public HttpClient client(Duration timeout){ProxySettings s=proxyEnvironment.current();String key=s.getVersion()+":"+timeout.toMillis();return clients.computeIfAbsent(key,k->build(s,timeout));}
+	public HttpClient client(Duration timeout){return observation(null,timeout).client();}
+	public HttpClientObservation observation(URI target,Duration timeout){ProxySettings s=proxyEnvironment.current();String key=s.getVersion()+":"+timeout.toMillis();CachedClient cached=clients.computeIfAbsent(key,k->new CachedClient(build(s,timeout),Instant.now()));NetworkRoute route=target==null?null:route(target,s);return new HttpClientObservation(cached.client(),key,cached.createdAt(),s.getMode(),s.getVersion(),route);}
 	public NetworkRoute route(URI uri){ProxySettings s=proxyEnvironment.current();if(proxyEnvironment.bypass(uri.getHost())||s.getMode()==ProxyMode.DIRECT)return NetworkRoute.DIRECT;if(s.getMode()==ProxyMode.CUSTOM)return NetworkRoute.PROXY;return NetworkRoute.SYSTEM;}
+	private NetworkRoute route(URI uri,ProxySettings s){if(proxyEnvironment.bypass(uri.getHost())||s.getMode()==ProxyMode.DIRECT)return NetworkRoute.DIRECT;if(s.getMode()==ProxyMode.CUSTOM)return NetworkRoute.PROXY;return NetworkRoute.SYSTEM;}
 	private HttpClient build(ProxySettings s,Duration timeout){
 		HttpClient.Builder builder=HttpClient.newBuilder().connectTimeout(timeout);
 		if(s.getMode()==ProxyMode.DIRECT) builder.proxy(new RuntimeProxySelector(null,null,null,proxyEnvironment));

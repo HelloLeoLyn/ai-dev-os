@@ -83,7 +83,8 @@ public class StructuredGenerationExecutor implements AgentExecutor {
 
 		String content;
 		try {
-			content = providerClient.chatCompletion(resolved.baseUrl(), credential,
+			content = providerClient.chatCompletion(requestContext(context, resolved),
+				resolved.baseUrl(), credential,
 				resolved.resolvedModelId(), systemPrompt, userPrompt);
 		}
 		catch (RuntimeException exception) {
@@ -114,6 +115,22 @@ public class StructuredGenerationExecutor implements AgentExecutor {
 		}
 		applyModelEvidence(result, resolved);
 		return result;
+	}
+
+	private AiProviderClient.RequestContext requestContext(ExecutionContext context,
+			ResolvedModel resolved) {
+		return new AiProviderClient.RequestContext(resolved.providerId(),
+			"ENVIRONMENT:" + resolved.credentialRef(), context.getTaskId(), context.getJobId(),
+			contextString(context, "planRunId"), contextString(context, "stepId"),
+			contextString(context, "attemptId"));
+	}
+
+	private String contextString(ExecutionContext context, String key) {
+		Object value = context.getMetadata().get(key);
+		if (value == null) {
+			value = context.getParameters().get(key);
+		}
+		return value == null ? null : String.valueOf(value);
 	}
 
 	private ExecutionResult failure(String message, String errorCode, ResolvedModel resolved) {

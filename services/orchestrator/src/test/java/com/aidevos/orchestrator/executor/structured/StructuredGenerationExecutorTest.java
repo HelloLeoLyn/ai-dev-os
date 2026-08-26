@@ -64,7 +64,8 @@ class StructuredGenerationExecutorTest {
 		""";
 
 	private final ModelResolver modelResolver = mock(ModelResolver.class);
-	private final AiProviderClient providerClient = mock(AiProviderClient.class);
+	private final AiProviderClient providerClient = mock(AiProviderClient.class,
+		org.mockito.Mockito.CALLS_REAL_METHODS);
 	private final CodexOutputSchemaProvider schemaProvider = mock(CodexOutputSchemaProvider.class);
 	private final ObjectMapper mapper = new ObjectMapper();
 
@@ -85,6 +86,11 @@ class StructuredGenerationExecutorTest {
 		context.setInput("Fix the greeting");
 		context.setDescription("Fix the greeting");
 		context.getParameters().put("inputs", Map.of("files", List.of("src/a.txt")));
+		context.setTaskId("task-1");
+		context.setJobId("job-1");
+		context.getMetadata().put("planRunId", "run-1");
+		context.getMetadata().put("stepId", "step-1");
+		context.getMetadata().put("attemptId", "attempt-1");
 		return context;
 	}
 
@@ -240,6 +246,13 @@ class StructuredGenerationExecutorTest {
 		assertTrue(user.contains("Fix the greeting"));
 		assertTrue(user.contains("src/a.txt"));
 		assertFalse(user.contains("apply_patch"));
+		assertEquals("deepseek", capturing.context.providerId());
+		assertEquals("ENVIRONMENT:DEEPSEEK_API_KEY", capturing.context.credentialSource());
+		assertEquals("task-1", capturing.context.taskId());
+		assertEquals("job-1", capturing.context.jobId());
+		assertEquals("run-1", capturing.context.planRunId());
+		assertEquals("step-1", capturing.context.stepId());
+		assertEquals("attempt-1", capturing.context.attemptId());
 	}
 
 	@Test
@@ -260,6 +273,7 @@ class StructuredGenerationExecutorTest {
 	private static final class CapturingClient implements AiProviderClient {
 		private final String response;
 		private final List<String> call = new java.util.ArrayList<>();
+		private RequestContext context;
 
 		private CapturingClient(String response) {
 			this.response = response;
@@ -274,6 +288,13 @@ class StructuredGenerationExecutorTest {
 			call.add(systemPrompt);
 			call.add(userPrompt);
 			return response;
+		}
+
+		@Override
+		public String chatCompletion(RequestContext context, String baseUrl, String apiKey,
+				String model, String systemPrompt, String userPrompt) {
+			this.context = context;
+			return chatCompletion(baseUrl, apiKey, model, systemPrompt, userPrompt);
 		}
 	}
 }
