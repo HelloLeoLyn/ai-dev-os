@@ -17,6 +17,10 @@ import com.aidevos.orchestrator.executor.command.CommandExecutor;
 import com.aidevos.orchestrator.executor.command.CommandOptions;
 import com.aidevos.orchestrator.executor.command.CommandResult;
 import com.aidevos.orchestrator.pr.PullRequestService;
+import com.aidevos.orchestrator.project.DeliveryMode;
+import com.aidevos.orchestrator.project.Project;
+import com.aidevos.orchestrator.project.ProjectService;
+import com.aidevos.orchestrator.project.ProjectStatus;
 import com.aidevos.orchestrator.qualitygate.QualityGateService;
 import com.aidevos.orchestrator.remote.InMemoryRemotePushApprovalRepository;
 import com.aidevos.orchestrator.remote.RemoteBranchRecord;
@@ -26,7 +30,10 @@ import com.aidevos.orchestrator.remote.RemotePushApprovalService;
 import com.aidevos.orchestrator.remote.RemotePushApprovalStatus;
 import com.aidevos.orchestrator.remote.RemoteStatus;
 import com.aidevos.orchestrator.validation.ValidationService;
+import com.aidevos.orchestrator.taskcenter.TaskCenterService;
+import com.aidevos.orchestrator.taskcenter.TaskRecord;
 import com.aidevos.orchestrator.workspace.git.GitCommandExecutor;
+import com.aidevos.orchestrator.workspace.git.GitPushException;
 import com.aidevos.orchestrator.workspace.Workspace;
 import com.aidevos.orchestrator.workspace.WorkspaceService;
 import com.aidevos.orchestrator.workspace.WorkspaceStatus;
@@ -44,6 +51,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -67,6 +75,8 @@ class DeliveryPushRecoveryTest {
 	private RemotePushApprovalService approvalService;
 	private RemoteGitService remoteGitService;
 	private DeliveryPipelineService pipelineService;
+	private PullRequestService pullRequestService;
+	private CiService ciService;
 	private com.aidevos.orchestrator.remote.InMemoryRemoteRepository remoteRepository;
 	private com.aidevos.orchestrator.remote.InMemoryRemotePushApprovalRepository approvalRepository;
 
@@ -91,12 +101,20 @@ class DeliveryPushRecoveryTest {
 		remoteRepository = new com.aidevos.orchestrator.remote.InMemoryRemoteRepository();
 		remoteGitService = new RemoteGitService(remoteRepository, commitService,
 			workspaceService, gitCommandExecutor, auditService, approvalService);
+		pullRequestService = mock(PullRequestService.class);
+		ciService = mock(CiService.class);
+		TaskCenterService taskCenterService = mock(TaskCenterService.class);
+		when(taskCenterService.getTask(TASK_ID)).thenReturn(Optional.of(
+			new TaskRecord(TASK_ID, "Task 1", "", "project-a")));
+		ProjectService projectService = mock(ProjectService.class);
+		when(projectService.getProject("project-a")).thenReturn(Optional.of(new Project(
+			"project-a", "Project A", "/tmp/repo", "", ProjectStatus.ACTIVE, NOW, NOW,
+			null, null, DeliveryMode.REMOTE_REQUIRED)));
 		pipelineService = new DeliveryPipelineService(pipelineRepository, changeService,
 			mock(ValidationService.class), mock(QualityGateService.class), commitService,
-			remoteGitService, approvalService, mock(PullRequestService.class),
-			mock(CiService.class), auditService,
-			mock(com.aidevos.orchestrator.taskcenter.TaskCenterService.class),
-			mock(com.aidevos.orchestrator.project.ProjectService.class));
+			remoteGitService, approvalService, pullRequestService,
+			ciService, auditService,
+			taskCenterService, projectService);
 		approvalService.setDeliveryPipelineService(pipelineService);
 	}
 
@@ -174,7 +192,7 @@ class DeliveryPushRecoveryTest {
 		assertNotEquals("approval-old", fresh.getApprovalId());
 	}
 
-	/** 3. git push 超时终止 → RemoteBranchRecord FAILED（不永久 PUSHING） */
+	/** 3. git push 超时抛出证据异常 → Pipeline/RemoteBranch FAILED 且可安全恢复 */
 	@Test
 	void gitPushTimeoutTerminatesAndMarksFailure() {
 		successCommit();
@@ -187,37 +205,57 @@ class DeliveryPushRecoveryTest {
 		com.aidevos.orchestrator.workspace.git.ProcessGitCommandExecutor processGit =
 			new com.aidevos.orchestrator.workspace.git.ProcessGitCommandExecutor(commandExecutor);
 
-		// 验证 remote push 命令带 60s timeout
-		boolean pushed = processGit.push("/tmp/repo", "origin", BRANCH);
+		// GitCommandExecutor.push 的唯一失败契约：抛出携带真实命令证据的异常。
+		GitPushException timeoutFailure = assertThrows(GitPushException.class,
+			() -> processGit.push("/tmp/repo", "origin", BRANCH));
 
-		assertTrue(!pushed, "超时必须返回失败而非无限阻塞");
+		assertEquals(-1, timeoutFailure.getExitCode());
+		assertEquals(Duration.ofSeconds(60), timeoutFailure.getTimeout());
+		assertTrue(timeoutFailure.getError().contains("Command timed out after PT60S"));
+		assertTrue(timeoutFailure.getMessage().contains("Command timed out after PT60S"));
 		ArgumentCaptor<CommandOptions> captor = ArgumentCaptor.forClass(CommandOptions.class);
 		verify(commandExecutor).execute(captor.capture());
 		assertEquals(Duration.ofSeconds(60), captor.getValue().getTimeout(),
 			"remote push 必须带 60s 超时");
 		assertEquals(List.of("git", "push", "origin", BRANCH), captor.getValue().getCommand());
 
-		// RemoteGitService.push 失败 → RemoteBranchRecord FAILED（不永久 PUSHING）
-		GitCommandExecutor failingGit = mock(GitCommandExecutor.class);
-		when(failingGit.listRemotes(anyString()))
-			.thenReturn("origin\tfile:///tmp/bare.git (fetch)\n");
-		when(failingGit.push(anyString(), anyString(), anyString())).thenReturn(false);
-		RemoteGitService failingRemote = new RemoteGitService(
-			new com.aidevos.orchestrator.remote.InMemoryRemoteRepository(), commitService,
-			workspaceService, failingGit, auditService, approvalService);
+		// 同一异常穿过正式 Pipeline：失败停在 Remote Push，不推进 PR/CI。
+		when(gitCommandExecutor.push(anyString(), anyString(), anyString()))
+			.thenThrow(new GitPushException(-1, "Command timed out after PT60S",
+				Duration.ofSeconds(60)));
 		RemotePushApproval approved = new RemotePushApproval("approval-push", TASK_ID,
 			"workspace-1", BRANCH, COMMIT_ID, "abc123def", "origin",
 			"refs/heads/" + BRANCH, NOW);
 		approved.approve();
 		approvalRepository.save(approved);
+		pipelineWith(approved, false);
 
-		assertThrows(IllegalStateException.class, () -> failingRemote.push(COMMIT_ID,
-			"origin", "approval-push"));
-		RemoteBranchRecord record = failingRemote.getByTask(TASK_ID).stream()
+		DeliveryPipeline failed = pipelineService.advance(TASK_ID);
+
+		assertEquals(DeliveryStatus.FAILED, failed.getStatus());
+		assertEquals(DeliveryFailureClass.TRANSIENT, failed.getFailureClass(),
+			"push timeout 应分类为可恢复的瞬时失败");
+		assertTrue(failed.getFailureReason().contains("Remote push failed"));
+		assertTrue(failed.getFailureReason().contains("Command timed out after PT60S"),
+			"Pipeline 必须保留 push 的真实错误证据");
+		RemoteBranchRecord record = remoteGitService.getByTask(TASK_ID).stream()
 			.filter(candidate -> candidate.getCommitId().equals(COMMIT_ID))
 			.findFirst().orElseThrow();
 		assertEquals(RemoteStatus.FAILED, record.getStatus(),
 			"push 失败必须 FAILED，绝不永久 PUSHING");
+		assertEquals(COMMIT_ID, failed.getCommitId());
+		assertEquals(1, commitService.getCommitsByTask(TASK_ID).size(),
+			"push 失败不得重复 Commit");
+		assertTrue(failed.getPullRequestId().isBlank(), "push 失败不得推进 PR");
+		assertTrue(failed.getCiRunId().isBlank(), "push 失败不得推进 CI");
+		verifyNoInteractions(pullRequestService, ciService);
+
+		DeliveryPipeline resumed = pipelineService.resumeFromFailure(TASK_ID);
+		assertEquals(DeliveryStatus.WAITING_APPROVAL, resumed.getStatus(),
+			"恢复入口应申请新的 remote push approval");
+		assertEquals(COMMIT_ID, resumed.getCommitId(), "恢复必须复用已有 Commit");
+		assertEquals(1, commitService.getCommitsByTask(TASK_ID).size(),
+			"恢复不得重复 Commit");
 	}
 
 	/** 4. 历史中断形态：resume → 复用已有 commit → 新 approval → 不重复 commit/push */
