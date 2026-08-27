@@ -144,6 +144,21 @@ class RecoveryCoordinatorTest {
 	}
 
 	@Test
+	void analysisFinalAnswerFailureIsManualAndNeverLoops() {
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis(
+			"AI_FINAL_ANSWER_REQUIRED", FailureCategory.MODEL, "EXECUTION",
+			"fp-final-answer", List.of("Analysis Schema rejected")));
+
+		RecoveryDecision decision = coordinator.decide(TASK_ID);
+		RecoveryAttempt attempt = coordinator.evaluate(TASK_ID);
+
+		assertEquals(RecoveryAction.HUMAN_INTERVENTION, decision.action());
+		assertFalse(decision.automaticAllowed());
+		assertNull(attempt);
+		verify(taskCenterService, never()).retryExecution(TASK_ID);
+	}
+
+	@Test
 	void rateLimitAndTemporaryProviderFailureKeepFiniteAutomaticRetry() {
 		for (String code : List.of("RATE_LIMITED", "TEMPORARY_PROVIDER_FAILURE")) {
 			when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis(code,

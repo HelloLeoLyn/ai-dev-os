@@ -412,6 +412,81 @@ class CodexExecutorTest {
 			"非法 Proposal 不得产出 artifact");
 	}
 
+	private static ExecutionContext projectAnalysisContext() {
+		ExecutionContext context = new ExecutionContext();
+		context.setTaskId("task-analysis");
+		context.setDescription("Analyze the project");
+		context.setWorkspace("/workspace/project");
+		context.getParameters().put("executionMode", "READ_ONLY");
+		context.getParameters().put("taskType", "project-analysis");
+		return context;
+	}
+
+	@Test
+	void projectAnalysisProducesOnlyValidFinalAnalysisArtifact() {
+		CommandExecutor commandExecutor = mock(CommandExecutor.class);
+		CommandResult commandResult = successfulAgentMessage(
+			"{\"schemaVersion\":\"1.0\",\"summary\":\"valid\",\"findings\":[],\"recommendations\":[]}");
+		when(commandExecutor.execute(any(CommandOptions.class))).thenReturn(commandResult);
+
+		ExecutionResult result = executor(commandExecutor, "/workspace/project")
+			.execute(projectAnalysisContext());
+
+		assertTrue(result.isSuccess(), result.getMessage());
+		assertTrue(result.getArtifacts().stream().anyMatch(artifact ->
+			"analysis-result".equals(artifact.getType())
+				&& "analysis-result.json".equals(artifact.getName())
+				&& "application/json".equals(artifact.getMediaType())));
+		assertFalse(result.getArtifacts().stream().anyMatch(artifact ->
+			"codex-result".equals(artifact.getType())));
+	}
+
+	@Test
+	void projectAnalysisRejectsToolRequestDespiteZeroExitCode() {
+		CommandExecutor commandExecutor = mock(CommandExecutor.class);
+		CommandResult commandResult = successfulAgentMessage(
+			"{\"tool_calls\":[{\"name\":\"search\",\"arguments\":{}}]}");
+		when(commandExecutor.execute(any(CommandOptions.class))).thenReturn(commandResult);
+
+		ExecutionResult result = executor(commandExecutor, "/workspace/project")
+			.execute(projectAnalysisContext());
+
+		assertFalse(result.isSuccess());
+		assertEquals("AI_FINAL_ANSWER_REQUIRED", result.getMetadata().get("errorCode"));
+		assertEquals("AI final answer required: model output did not satisfy the Analysis Schema",
+			result.getMessage());
+		assertEquals(result.getMessage(), result.getMetadata().get("errorMessage"));
+		assertFalse(result.getArtifacts().stream().anyMatch(artifact ->
+			"analysis-result".equals(artifact.getType())));
+	}
+
+	@Test
+	void projectAnalysisRejectsPlainTextDespiteZeroExitCode() {
+		CommandExecutor commandExecutor = mock(CommandExecutor.class);
+		CommandResult commandResult = successfulAgentMessage("I need to inspect more files first.");
+		when(commandExecutor.execute(any(CommandOptions.class))).thenReturn(commandResult);
+
+		ExecutionResult result = executor(commandExecutor, "/workspace/project")
+			.execute(projectAnalysisContext());
+
+		assertFalse(result.isSuccess());
+		assertEquals("AI_FINAL_ANSWER_REQUIRED", result.getMetadata().get("errorCode"));
+		assertEquals("AI final answer required: model output did not satisfy the Analysis Schema",
+			result.getMessage());
+		assertFalse(result.getArtifacts().stream().anyMatch(artifact ->
+			"analysis-result".equals(artifact.getType())));
+	}
+
+	private static CommandResult successfulAgentMessage(String message) {
+		CommandResult result = new CommandResult();
+		result.setSuccess(true);
+		result.setExitCode(0);
+		String escaped = message.replace("\\", "\\\\").replace("\"", "\\\"");
+		result.setOutput("{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\""
+			+ escaped + "\"}}\n");
+		return result;
+	}
+
 	private CodexExecutor executor(CommandExecutor commandExecutor, String workspace) {
 		return executor(commandExecutor, workspace, new CodexProperties(), defaultResolver());
 	}
@@ -449,6 +524,7 @@ class CodexExecutorTest {
 		properties.setTimeout(Duration.ofMinutes(1));
 		CodexOutputSchemaProvider schemaProvider = mock(CodexOutputSchemaProvider.class);
 		when(schemaProvider.path()).thenReturn("/tmp/schema.json");
+		when(schemaProvider.path(true)).thenReturn("/tmp/analysis-schema.json");
 		when(schemaProvider.proposalPath()).thenReturn("/tmp/proposal-schema.json");
 		CodexModelCatalogProvider catalogProvider = mock(CodexModelCatalogProvider.class);
 		when(catalogProvider.catalogPath(any())).thenReturn("/tmp/ai-dev-os-model-catalog.json");

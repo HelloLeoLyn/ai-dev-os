@@ -122,7 +122,7 @@ public class CodexOutputSchemaProvider {
 			                  },
 			                  "ref": {
 			                    "type": "string",
-			                    "description": "SOURCE_FILE refs must be workspace-relative and must not be absolute or escape with '..'. ARTIFACT refs must be a real stable artifact name or URI produced by this execution, such as analysis-result.json, codex-events.jsonl, codex-result.txt, changes.patch, cached-changes.patch, git-diff-stat.txt, git-status-before.txt, git-status-after.txt, or untracked-files.txt."
+				                    "description": "SOURCE_FILE refs must be workspace-relative and must not be absolute or escape with '..'. ARTIFACT refs must be a real stable artifact name or URI produced by this execution, such as analysis-result.json, codex-events.jsonl, changes.patch, cached-changes.patch, git-diff-stat.txt, git-status-before.txt, git-status-after.txt, or untracked-files.txt."
 			                  },
 			                  "label": {
 			                    "type": [
@@ -272,7 +272,7 @@ public class CodexOutputSchemaProvider {
 			                  },
 			                  "ref": {
 			                    "type": "string",
-			                    "description": "SOURCE_FILE refs must be workspace-relative and must not be absolute or escape with '..'. ARTIFACT refs must be a real stable artifact name or URI produced by this execution, such as analysis-result.json, codex-events.jsonl, codex-result.txt, changes.patch, cached-changes.patch, git-diff-stat.txt, git-status-before.txt, git-status-after.txt, or untracked-files.txt."
+				                    "description": "SOURCE_FILE refs must be workspace-relative and must not be absolute or escape with '..'. ARTIFACT refs must be a real stable artifact name or URI produced by this execution, such as analysis-result.json, codex-events.jsonl, changes.patch, cached-changes.patch, git-diff-stat.txt, git-status-before.txt, git-status-after.txt, or untracked-files.txt."
 			                  },
 			                  "label": {
 			                    "type": [

@@ -41,10 +41,13 @@ public final class ExecutablePlanGuard {
 					errors.add("READ_ONLY_AGENT_REQUIRED:" + step.id());
 				}
 				if ("codex".equals(agent.executor())) {
-					boolean supported = step.expectedArtifacts().stream().allMatch(artifact ->
-						"codex-result".equals(artifact.type())
+					boolean supported = step.expectedArtifacts().size() == 1
+						&& step.expectedArtifacts().stream().allMatch(artifact ->
+						"analysis-result".equals(artifact.type())
+							&& "analysis-result.json".equals(artifact.name())
 							&& (artifact.mediaType() == null
-								|| "text/plain".equals(artifact.mediaType())));
+								|| "application/json".equals(artifact.mediaType()))
+							&& artifact.required() && artifact.minimumCount() == 1);
 					if (!supported) {
 						errors.add("EXPECTED_ARTIFACT_UNSUPPORTED_BY_EXECUTOR:" + step.id());
 					}

@@ -47,6 +47,14 @@ StepAttempt，后续 Job、ExecutionAttempt、ExecutionRecord 由 canonical 执�
 code/type 中明确的无效或吊销凭据证据才覆盖默认的访问拒绝分类。原始响应 body 和
 请求凭据不进入异常、ExecutionRecord 或日志；非 JSON body 仅记录固定摘要。
 
+## Analysis 最终答案失败
+
+READ_ONLY `project-analysis` 的 Provider/CLI 即使以 exit code 0 结束，只要最终响应未通过
+统一 Analysis Schema 校验，Executor 就以 `AI_FINAL_ANSWER_REQUIRED` 失败并拒绝生成
+`analysis-result.json`。该错误进入既有 FailureDiagnosis → RecoveryPolicy 主链，投影为
+`HUMAN_INTERVENTION`：不自动重试、不触发 AI repair、不启动隐式工具循环；只有显式人工
+决定后才可沿现有恢复 Authority 继续。
+
 ## 允许动作（ActionCatalog 现状，implemented=false 项如实记录）
 
 - implemented：VIEW_DETAILS / RETRY / REFRESH / CANCEL

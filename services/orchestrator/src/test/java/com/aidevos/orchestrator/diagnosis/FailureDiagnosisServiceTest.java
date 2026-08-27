@@ -50,6 +50,20 @@ class FailureDiagnosisServiceTest {
 		return new TaskFailureEvidence(task, execution, pipeline, null, List.of());
 	}
 
+	@Test
+	void invalidAnalysisFinalAnswerRequiresManualRecovery() {
+		FailureDiagnosis diagnosis = service.diagnose(evidence(
+			failedTask("task-analysis", "AI final answer required"),
+			execution("AI_FINAL_ANSWER_REQUIRED",
+				"AI final answer required: model output did not satisfy the Analysis Schema", null, 0), null));
+
+		assertNotNull(diagnosis);
+		assertEquals("AI_FINAL_ANSWER_REQUIRED", diagnosis.code());
+		assertEquals(FailureCategory.MODEL, diagnosis.category());
+		assertEquals(RecommendedAction.HUMAN_INTERVENTION, diagnosis.recommendedAction());
+		assertFalse(diagnosis.retryable());
+	}
+
 	/** 3. 正常 Maven banner（from pom.xml）+ surefire 无匹配 → 不误判 WRONG_WORKING_DIRECTORY */
 	@Test
 	void normalPomBannerDoesNotDiagnoseWrongWorkingDirectory() {

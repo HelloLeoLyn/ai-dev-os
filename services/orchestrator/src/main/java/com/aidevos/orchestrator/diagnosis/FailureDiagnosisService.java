@@ -322,6 +322,16 @@ public class FailureDiagnosisService {
 				fingerprint("PERMISSION", "PROVIDER_ACCESS_DENIED",
 					"provider access denied", "code-generation"));
 		}
+		if (containsAny(errorCode, "AI_FINAL_ANSWER_REQUIRED")) {
+			return build(taskId, "EXECUTION", "Project Analysis", stepId, errorCode,
+				"AI_FINAL_ANSWER_REQUIRED", FailureCategory.MODEL,
+				"AI did not return a valid final Analysis result",
+				"The provider completed, but the response did not satisfy the declared Analysis Schema. "
+					+ "No final artifact was persisted and automatic retry is disabled.",
+				evidenceItems, RecommendedAction.HUMAN_INTERVENTION, false,
+				fingerprint("EXECUTION", "AI_FINAL_ANSWER_REQUIRED",
+					"analysis final answer required", "project-analysis"));
+		}
 		// 规则 3：MODE_CONFLICT → TASK_MODE_CONFLICT
 		if (containsAny(combined, "MODE_CONFLICT")) {
 			return build(taskId, "EXECUTION", "Preflight", stepId, "MODE_CONFLICT",

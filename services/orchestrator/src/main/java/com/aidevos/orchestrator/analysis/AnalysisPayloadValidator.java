@@ -8,9 +8,55 @@ import com.aidevos.orchestrator.execution.ExecutionArtifact;
 import com.aidevos.orchestrator.model.ExecutionRecord;
 import com.aidevos.orchestrator.taskcenter.ExecutionMode;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 @Component
 public class AnalysisPayloadValidator {
+	private static final String SCHEMA_VERSION = "1.0";
+	private static final Set<String> ROOT_FIELDS = Set.of(
+		"schemaVersion", "summary", "findings", "recommendations");
+	private static final Set<String> FINDING_FIELDS = Set.of(
+		"findingId", "title", "summary", "category", "severity", "confidence", "scope", "evidenceRefs");
+	private static final Set<String> RECOMMENDATION_FIELDS = Set.of(
+		"localRecommendationId", "findingIds", "title", "rationale", "priority", "risk", "benefit",
+		"scope", "dependencies", "suggestedExecutionMode", "approvalRequired", "evidenceRefs",
+		"confidence", "recommendedNextAction");
+	private static final Set<String> EVIDENCE_FIELDS = Set.of(
+		"type", "ref", "label", "artifactType", "uri", "line", "contentHash");
+	private static final Set<String> ACTION_FIELDS = Set.of(
+		"actionId", "title", "description", "goal", "acceptanceCriteria", "scope", "dependencies",
+		"suggestedExecutionMode", "approvalRequired", "estimatedComplexity");
+	private final ObjectMapper mapper;
+
+	public AnalysisPayloadValidator() { this(new ObjectMapper()); }
+	public AnalysisPayloadValidator(ObjectMapper mapper) { this.mapper = mapper; }
+
+	public record ValidatedAnalysis(String summary, String canonicalJson) { }
+
+	/** Single authoritative parser for the project-analysis final-answer contract. */
+	public ValidatedAnalysis parseFinalAnswer(String content) {
+		try {
+			if (content == null || content.isBlank()) fail("analysis final answer is empty");
+			JsonNode root = mapper.readTree(content);
+			exactObject(root, ROOT_FIELDS, "analysis");
+			String schemaVersion = requiredText(root, "schemaVersion", "analysis");
+			if (!SCHEMA_VERSION.equals(schemaVersion)) fail("unsupported schemaVersion");
+			String summary = requiredText(root, "summary", "analysis");
+			JsonNode findingNodes = requiredArray(root, "findings", "analysis");
+			JsonNode recommendationNodes = requiredArray(root, "recommendations", "analysis");
+			findingNodes.forEach(node -> validateFindingShape(node));
+			recommendationNodes.forEach(node -> validateRecommendationShape(node));
+			List<Finding> findings = mapper.convertValue(findingNodes,
+				mapper.getTypeFactory().constructCollectionType(List.class, Finding.class));
+			List<Recommendation> recommendations = mapper.convertValue(recommendationNodes,
+				mapper.getTypeFactory().constructCollectionType(List.class, Recommendation.class));
+			validate(findings, recommendations, null);
+			return new ValidatedAnalysis(summary, mapper.writeValueAsString(root));
+		}
+		catch (IllegalArgumentException exception) { throw exception; }
+		catch (Exception exception) { throw new IllegalArgumentException("invalid Analysis JSON", exception); }
+	}
 	public void validate(List<Finding> findings, List<Recommendation> recommendations,
 			ExecutionRecord source) {
 		if (findings == null || recommendations == null) fail("findings and recommendations are required");
@@ -24,7 +70,7 @@ public class AnalysisPayloadValidator {
 		}
 		for (Recommendation recommendation : recommendations) {
 			required(recommendation.localRecommendationId(), "localRecommendationId");
-			required(recommendation.recommendationId(), "recommendationId");
+			if (source != null) required(recommendation.recommendationId(), "recommendationId");
 			required(recommendation.title(), "recommendation.title");
 			required(recommendation.rationale(), "recommendation.rationale");
 			if (recommendation.priority() == null || recommendation.risk() == null
@@ -48,12 +94,9 @@ public class AnalysisPayloadValidator {
 			if (ref == null || ref.type() == null) fail("evidence type is required");
 			required(ref.ref(), "evidence.ref");
 			switch (ref.type()) {
-				case EXECUTION_RECORD -> {
-					if (!source.getId().equals(ref.ref()))
-						fail("execution evidence ref does not match source execution record");
-				}
+				case EXECUTION_RECORD -> fail("unsupported evidence authority in V1 Analysis Schema");
 				case ARTIFACT -> {
-					boolean found = source.getArtifacts().stream().anyMatch(a -> artifactMatches(a, ref));
+					boolean found = source == null || source.getArtifacts().stream().anyMatch(a -> artifactMatches(a, ref));
 					if (!found) fail("artifact evidence ref is not available from source execution");
 				}
 				case SOURCE_FILE -> {
@@ -64,6 +107,38 @@ public class AnalysisPayloadValidator {
 				case TIMELINE_EVENT, MEMORY, URL -> fail("unsupported evidence authority in V0.1");
 			}
 		}
+	}
+	private void validateFindingShape(JsonNode node) {
+		exactObject(node, FINDING_FIELDS, "finding");
+		requiredArray(node, "scope", "finding");
+		validateEvidence(requiredArray(node, "evidenceRefs", "finding"));
+	}
+	private void validateRecommendationShape(JsonNode node) {
+		exactObject(node, RECOMMENDATION_FIELDS, "recommendation");
+		requiredArray(node, "findingIds", "recommendation");
+		requiredArray(node, "scope", "recommendation");
+		requiredArray(node, "dependencies", "recommendation");
+		validateEvidence(requiredArray(node, "evidenceRefs", "recommendation"));
+		JsonNode action = node.get("recommendedNextAction");
+		exactObject(action, ACTION_FIELDS, "recommendedNextAction");
+		requiredArray(action, "acceptanceCriteria", "recommendedNextAction");
+		requiredArray(action, "scope", "recommendedNextAction");
+		requiredArray(action, "dependencies", "recommendedNextAction");
+	}
+	private void validateEvidence(JsonNode nodes) { nodes.forEach(node -> exactObject(node, EVIDENCE_FIELDS, "evidenceRef")); }
+	private void exactObject(JsonNode node, Set<String> fields, String label) {
+		if (node == null || !node.isObject() || !Set.copyOf(node.propertyNames()).equals(fields))
+			fail(label + " fields do not match Analysis Schema");
+	}
+	private JsonNode requiredArray(JsonNode node, String field, String label) {
+		JsonNode value = node.get(field);
+		if (value == null || !value.isArray()) fail(label + "." + field + " must be an array");
+		return value;
+	}
+	private String requiredText(JsonNode node, String field, String label) {
+		JsonNode value = node.get(field);
+		if (value == null || !value.isTextual() || value.asText().isBlank()) fail(label + "." + field + " is required");
+		return value.asText();
 	}
 	private boolean artifactMatches(ExecutionArtifact artifact, EvidenceRef ref) {
 		return ref.ref().equals(artifact.getName()) || ref.ref().equals(artifact.getUri());

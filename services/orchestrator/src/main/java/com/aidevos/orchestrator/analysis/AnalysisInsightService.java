@@ -77,7 +77,9 @@ public class AnalysisInsightService {
 			// Re-read the durable record: success is forbidden until the artifact is actually persisted.
 			ExecutionRecord persisted = executions.get(execution.getId());
 			ExecutionArtifact artifact = analysisArtifact(persisted);
-			JsonNode payload = mapper.readTree(artifact.getContent());
+			AnalysisPayloadValidator.ValidatedAnalysis validated =
+				validator.parseFinalAnswer(artifact.getContent());
+			JsonNode payload = mapper.readTree(validated.canonicalJson());
 			String schema = requiredText(payload, "schemaVersion");
 			List<Finding> findings = readList(payload.get("findings"), Finding.class);
 			List<Recommendation> recommendations = readList(payload.get("recommendations"), Recommendation.class)

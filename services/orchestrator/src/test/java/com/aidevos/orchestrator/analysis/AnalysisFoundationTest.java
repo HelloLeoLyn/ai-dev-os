@@ -49,18 +49,20 @@ class AnalysisFoundationTest {
 		assertEquals(service.fingerprint("t","e","v",new ObjectMapper().readTree("{\"b\":2,\"a\":1}")),
 			service.fingerprint("t","e","v",new ObjectMapper().readTree("{\"a\":1,\"b\":2}")));
 	}
-	@Test void commandNameCannotMasqueradeAsExecutionEvidence() {
+	@Test void executionRecordEvidenceIsRejectedByV1Schema() {
 		Finding invalid = new Finding("f", "t", "s", "c", Level.HIGH, .8, List.of(),
 			List.of(new EvidenceRef(EvidenceType.EXECUTION_RECORD,"git diff --check",null,null,null,null,null)));
 		IllegalArgumentException error=assertThrows(IllegalArgumentException.class,
 			() -> validator.validate(List.of(invalid), List.of(), execution));
-		assertEquals("execution evidence ref does not match source execution record",error.getMessage());
+		assertEquals("unsupported evidence authority in V1 Analysis Schema",error.getMessage());
 	}
-	@Test void currentExecutionEvidenceIsAcceptedAndAnotherExecutionIsRejected() {
-		validator.validate(List.of(findingWith(new EvidenceRef(EvidenceType.EXECUTION_RECORD,
-			"execution-1",null,null,null,null,null))),List.of(),execution);
-		assertThrows(IllegalArgumentException.class,()->validator.validate(List.of(findingWith(
-			new EvidenceRef(EvidenceType.EXECUTION_RECORD,"execution-2",null,null,null,null,null))),List.of(),execution));
+	@Test void executionRecordEvidenceIsRejectedDuringFinalAnswerParsing() {
+		assertThrows(IllegalArgumentException.class, () -> validator.parseFinalAnswer(
+			payload("EXECUTION_RECORD", "execution-1")));
+	}
+	@Test void artifactAndSourceFileEvidenceAreAcceptedDuringFinalAnswerParsing() {
+		assertNotNull(validator.parseFinalAnswer(payload("ARTIFACT", "codex-events.jsonl")));
+		assertNotNull(validator.parseFinalAnswer(payload("SOURCE_FILE", "src/HelloController.java")));
 	}
 	@Test void artifactEvidenceMustBelongToSourceExecution() {
 		validator.validate(List.of(findingWith(new EvidenceRef(EvidenceType.ARTIFACT,
@@ -104,6 +106,9 @@ class AnalysisFoundationTest {
 		ExecutionArtifact analysis=new ExecutionArtifact(); analysis.setName("analysis-result.json");
 		ExecutionArtifact events=new ExecutionArtifact(); events.setName("codex-events.jsonl");
 		value.setArtifacts(List.of(analysis,events)); return value; }
+	private String payload(String evidenceType, String ref) { return """
+		{"schemaVersion":"1.0","summary":"ok","findings":[{"findingId":"f1","title":"Finding","summary":"Summary","category":"QUALITY","severity":"HIGH","confidence":0.9,"scope":["src"],"evidenceRefs":[{"type":"%s","ref":"%s","label":null,"artifactType":null,"uri":null,"line":null,"contentHash":null}]}],"recommendations":[]}
+		""".formatted(evidenceType, ref); }
 	private AnalysisInsightSet insight(String id, Status status) { Instant now=Instant.now(); return new AnalysisInsightSet(id,"t","e","p","w",List.of(),
 		AnalysisEnums.ExtractorType.STRUCTURED,"v","1",status,null,null,null,List.of(),List.of(),now,now); }
 }

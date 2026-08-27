@@ -338,6 +338,25 @@ class PlanSchedulerTest {
 	}
 
 	@Test
+	void invalidAiFinalAnswerNeedsInterventionAndDoesNotAdvancePlan() {
+		Plan plan = plan(List.of(step("analysis", false), step("bookkeeping", false)),
+			List.of(new Dependency("analysis", "bookkeeping", true)));
+		approve(plan);
+		PlanRun run = scheduler.start("approval-1");
+
+		ExecutionResult failure = result(false, false);
+		failure.setMessage("AI final answer required: model output did not satisfy the Analysis Schema");
+		failure.getMetadata().put("errorCode", "AI_FINAL_ANSWER_REQUIRED");
+		job(0).markFailed(failure, failure.getMessage(), "record-analysis");
+		scheduler.reconcile();
+
+		assertEquals(PlanRunStatus.NEEDS_INTERVENTION, run.getStatus());
+		assertEquals(StepRunStatus.FAILED, run.getSteps().getFirst().getStatus());
+		assertEquals(StepRunStatus.PENDING, run.getSteps().get(1).getStatus());
+		assertEquals(1, submissions.size(), "bookkeeping and implicit AI retry must not be submitted");
+	}
+
+	@Test
 	void missingExpectedArtifactShouldFailStep() {
 		Plan plan = plan(List.of(step("one", true)), List.of());
 		approve(plan);

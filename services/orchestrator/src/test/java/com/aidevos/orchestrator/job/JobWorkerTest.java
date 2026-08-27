@@ -81,6 +81,22 @@ class JobWorkerTest {
 	}
 
 	@Test
+	void shouldPreserveFinalAnswerFailureEvidence() throws Exception {
+		ExecutionEngine engine = mock(ExecutionEngine.class);
+		ExecutionResult result = result(false,
+			"AI final answer required: model output did not satisfy the Analysis Schema");
+		result.getMetadata().put("errorCode", "AI_FINAL_ANSWER_REQUIRED");
+		when(engine.execute(any(TaskDefinition.class), anyString(), nullable(JobLease.class)))
+			.thenReturn(result);
+
+		ExecutionJob job = execute(engine);
+		awaitStatus(job, JobStatus.FAILED);
+
+		assertEquals(result.getMessage(), job.getErrorMessage());
+		assertEquals("AI_FINAL_ANSWER_REQUIRED", job.getResult().getMetadata().get("errorCode"));
+	}
+
+	@Test
 	void shouldFailJobWhenEngineThrows() throws Exception {
 		ExecutionEngine engine = mock(ExecutionEngine.class);
 		when(engine.execute(any(TaskDefinition.class), anyString(), nullable(JobLease.class))).thenThrow(new AssertionError("engine crashed"));

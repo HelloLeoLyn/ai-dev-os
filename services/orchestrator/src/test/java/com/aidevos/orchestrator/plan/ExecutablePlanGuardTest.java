@@ -77,7 +77,7 @@ class ExecutablePlanGuardTest {
 		PlanStep step = new PlanStep("analysis", "Analysis", "Analyze", StepStatus.PLANNED,
 			new AgentAssignment("analyst", List.of("analysis", "read-only"), List.of()),
 			Map.of("sandbox", "read-only"), List.of(), null, null, Map.of(),
-			List.of(new ExpectedArtifact("codex-result", "codex-result.txt", "text/plain",
+			List.of(new ExpectedArtifact("analysis-result", "analysis-result.json", "application/json",
 				true, 1)), RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false);
 		Plan plan = new Plan("plan", 1, "Analyze", PlanStatus.DRAFT, List.of(step), List.of(),
 			snapshot, Instant.now());
@@ -96,7 +96,7 @@ class ExecutablePlanGuardTest {
 		PlanStep step = aiStep("ai-1",
 			new AgentAssignment("coder", List.of("coding", "git"), List.of()),
 			Map.of("sandbox", "read-only"),
-			List.of(new ExpectedArtifact("codex-result", "codex-result.txt", "text/plain",
+			List.of(new ExpectedArtifact("analysis-result", "analysis-result.json", "application/json",
 				true, 1)));
 
 		List<String> errors = ExecutablePlanGuard.errors(planWith(snapshot, List.of(step)));
@@ -114,7 +114,7 @@ class ExecutablePlanGuardTest {
 		PlanStep step = aiStep("ai-2",
 			new AgentAssignment("analyst", List.of("analysis"), List.of()),
 			Map.of("sandbox", "read-only"),
-			List.of(new ExpectedArtifact("codex-result", "codex-result.txt", "text/plain",
+			List.of(new ExpectedArtifact("analysis-result", "analysis-result.json", "application/json",
 				true, 1)));
 
 		List<String> errors = ExecutablePlanGuard.errors(planWith(snapshot, List.of(step)));
@@ -132,7 +132,7 @@ class ExecutablePlanGuardTest {
 		PlanStep step = aiStep("ai-3",
 			new AgentAssignment("analyst", List.of("analysis", "read-only"), List.of()),
 			Map.of("sandbox", "read-only"),
-			List.of(new ExpectedArtifact("codex-result", "codex-result.txt", "text/plain",
+			List.of(new ExpectedArtifact("analysis-result", "analysis-result.json", "application/json",
 				true, 1)));
 
 		assertTrue(ExecutablePlanGuard.errors(planWith(snapshot, List.of(step))).isEmpty(),

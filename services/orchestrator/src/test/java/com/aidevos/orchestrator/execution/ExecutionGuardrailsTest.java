@@ -73,6 +73,8 @@ class ExecutionGuardrailsTest {
 			FailureClassifier.severity(FailureClass.USAGE_LIMIT));
 		assertEquals(FailureSeverity.L2_HUMAN_DECISION,
 			FailureClassifier.severity(FailureClass.GIT_CONFLICT));
+		assertEquals(FailureSeverity.L2_HUMAN_DECISION,
+			FailureClassifier.severity(FailureClass.AI_FINAL_ANSWER_REQUIRED));
 		assertEquals(FailureSeverity.L3_HUMAN_REQUIRED,
 			FailureClassifier.severity(FailureClass.CREDENTIAL_MISSING));
 		assertEquals(FailureSeverity.L4_SYSTEM_FAILURE,
@@ -87,6 +89,8 @@ class ExecutionGuardrailsTest {
 			FailureClassifier.response(FailureClass.CODE_LOGIC_ERROR));
 		assertEquals(FailureResponse.REQUEST_HUMAN,
 			FailureClassifier.response(FailureClass.APPROVAL_REQUIRED));
+		assertEquals(FailureResponse.REQUEST_HUMAN,
+			FailureClassifier.response(FailureClass.AI_FINAL_ANSWER_REQUIRED));
 		assertEquals(FailureResponse.STOP,
 			FailureClassifier.response(FailureClass.DATABASE_UNAVAILABLE));
 	}
@@ -133,6 +137,8 @@ class ExecutionGuardrailsTest {
 			FailureClassifier.classifyMessage("state corruption detected"));
 		assertEquals(FailureClass.DATABASE_UNAVAILABLE,
 			FailureClassifier.classifyMessage("database unavailable"));
+		assertEquals(FailureClass.AI_FINAL_ANSWER_REQUIRED,
+			FailureClassifier.classifyMessage("AI_FINAL_ANSWER_REQUIRED"));
 		assertEquals(FailureClass.UNKNOWN,
 			FailureClassifier.classifyMessage("something unexpected happened"));
 	}

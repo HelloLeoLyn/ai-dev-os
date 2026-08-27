@@ -325,14 +325,13 @@ public class HermesPlanner implements Planner {
 					Map<String, Object> aiParameters = readWrite
 						? Map.of("sandbox", "read-only", "outputSchema", "code-change-proposal")
 						: Map.of("sandbox", "read-only");
-					// READ-ONLY-ANALYST-AGENT-V1：README_ONLY 产物与 CodexExecutor 实际支持一致
-					// （codex-result/text/plain），与 projectAnalysisPlan 统一，消除
+					// READ-ONLY project-analysis 只接受严格 Analysis JSON 最终产物。
 					// EXPECTED_ARTIFACT_UNSUPPORTED_BY_EXECUTOR。
 					List<ExpectedArtifact> aiArtifacts = readWrite
 						? List.of(new ExpectedArtifact("code-change-proposal",
 							"code-change-proposal.json", "application/json", true, 1))
-						: List.of(new ExpectedArtifact("codex-result", "codex-result.txt",
-							"text/plain", true, 1));
+						: List.of(new ExpectedArtifact("analysis-result", "analysis-result.json",
+							"application/json", true, 1));
 					// PLANNER-PIPELINE-CONSOLIDATION-V1：AI_STEP 统一消费前序 PRE_AI 工具产物
 					// （producer/consumer contract），README_ONLY 与 READ_WRITE 一致；
 					// 纯 AI plan（preAiArtifacts 为空）保持 inputArtifacts 为空。
@@ -592,7 +591,7 @@ public class HermesPlanner implements Planner {
 		PlanStep step = new PlanStep("analyze-project", "Analyze project", request.goal(),
 			StepStatus.PLANNED, assignment,
 			Map.of("sandbox", "read-only"), List.of(), null, null, Map.of(),
-			List.of(new ExpectedArtifact("codex-result", "codex-result.txt", "text/plain",
+			List.of(new ExpectedArtifact("analysis-result", "analysis-result.json", "application/json",
 				true, 1)), RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false);
 		return new PlanDraft("plan-" + request.requestId(), 1, request.goal(), List.of(step),
 			List.of(), request.snapshot(), name(), request.model(), request.promptVersion(),

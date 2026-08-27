@@ -143,7 +143,7 @@ class ReadOnlyProjectAnalysisEndToEndTest {
 			assertEquals(TaskStatus.PLANNING, task.getStatus());
 			assertEquals("analyst", approvals.get(task.getApprovalId()).getPlan().steps().getFirst()
 				.assignment().agentName());
-			assertEquals("codex-result", approvals.get(task.getApprovalId()).getPlan().steps()
+			assertEquals("analysis-result", approvals.get(task.getApprovalId()).getPlan().steps()
 				.getFirst().expectedArtifacts().getFirst().type());
 
 			tasks.approve(task.getTaskId(), "reviewer");
@@ -158,7 +158,7 @@ class ReadOnlyProjectAnalysisEndToEndTest {
 				.findFirst().orElseThrow();
 			List<ExecutionArtifact> artifacts = record.getArtifacts();
 			ExecutionArtifact result = artifacts.stream()
-				.filter(artifact -> "codex-result".equals(artifact.getType()))
+				.filter(artifact -> "analysis-result".equals(artifact.getType()))
 				.findFirst().orElseThrow();
 			assertTrue(artifacts.size() > 0);
 			assertTrue(artifacts.stream().anyMatch(artifact -> "analysis-result".equals(artifact.getType())
@@ -168,7 +168,7 @@ class ReadOnlyProjectAnalysisEndToEndTest {
 			assertTrue(result.getContent().contains("OrionFrontend"));
 			assertTrue(result.getContent().contains("Vue 3.6"));
 			assertTrue(result.getContent().contains("AtlasDocs"));
-			assertEquals("read-only", result.getMetadata().get("sandbox"));
+			assertFalse(artifacts.stream().anyMatch(artifact -> "codex-result".equals(artifact.getType())));
 
 			Set<EventType> eventTypes = eventStore.query(EventQuery.all()).stream()
 				.filter(event -> task.getTaskId().equals(event.taskId()))

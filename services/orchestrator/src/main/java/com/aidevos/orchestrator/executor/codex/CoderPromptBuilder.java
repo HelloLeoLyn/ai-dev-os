@@ -15,6 +15,17 @@ public class CoderPromptBuilder {
 	public String build(ExecutionContext context, ApprovedExecutionHandoff handoff) {
 		String testCommand = codingString(context, "testCommand");
 		Object inputs = context.getParameters().get("inputs");
+		if (projectAnalysis(context) && readOnly(context)) {
+			return """
+				Perform the requested READ_ONLY project analysis from the approved predecessor inputs.
+				Deterministic search and file reads are already complete; the inputs contain all evidence required.
+				Do not request or invoke tools, commands, searches, or additional file reads.
+				Return exactly one Analysis JSON object matching the provided output schema.
+				Do not use Markdown code fences and do not add explanatory text before or after the JSON.
+				Task: %s
+				Explicit predecessor inputs: %s
+				""".formatted(context.getDescription(), inputs == null ? "{}" : inputs);
+		}
 		String verification = testCommand == null
 			? "Run the smallest relevant verification available for the change."
 			: "Run this verification command if it is safe and applicable: " + testCommand;
@@ -36,7 +47,7 @@ public class CoderPromptBuilder {
 			For project-analysis evidenceRefs, use only SOURCE_FILE or ARTIFACT.
 			SOURCE_FILE ref must be a current-workspace relative path; never use an absolute path or '..'.
 			ARTIFACT ref must be a real artifact name or URI from this execution. Stable names include:
-			analysis-result.json, codex-events.jsonl, codex-result.txt, changes.patch,
+			analysis-result.json, codex-events.jsonl, changes.patch,
 			cached-changes.patch, git-diff-stat.txt, git-status-before.txt,
 			git-status-after.txt, and untracked-files.txt.
 			A command name such as 'git diff --check' is not an evidence ref. If command output is
@@ -76,6 +87,10 @@ public class CoderPromptBuilder {
 	private boolean projectAnalysis(ExecutionContext context) {
 		Object value = context.getParameters().get("taskType");
 		return value != null && "project-analysis".equals(String.valueOf(value));
+	}
+	private boolean readOnly(ExecutionContext context) {
+		Object value = context.getParameters().get("executionMode");
+		return value != null && "READ_ONLY".equalsIgnoreCase(String.valueOf(value));
 	}
 
 	private String codingString(ExecutionContext context, String key) {

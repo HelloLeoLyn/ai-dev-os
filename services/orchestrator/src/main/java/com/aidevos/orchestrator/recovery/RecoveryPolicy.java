@@ -49,6 +49,7 @@ public class RecoveryPolicy {
 		Map.entry("TYPECHECK_FAILED", PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),
 		Map.entry("DIFF_CHECK_FAILED", PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),
 		Map.entry("VALIDATION_FAILED", PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),
+		Map.entry("AI_FINAL_ANSWER_REQUIRED", PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),
 		// ---- 配置/权限/认证/模型：绝不自动 Retry ----
 		Map.entry("PROVIDER_AUTHENTICATION_FAILED",
 			PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),

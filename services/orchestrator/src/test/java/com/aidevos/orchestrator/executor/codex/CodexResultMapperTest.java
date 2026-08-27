@@ -17,7 +17,10 @@ class CodexResultMapperTest {
 		CodexOutput output = new CodexResultMapper(new ObjectMapper()).map(events);
 
 		assertEquals("thread-1", output.threadId());
-		assertEquals("Implemented feature", output.summary());
+		assertEquals(null, output.summary(),
+			"an arbitrary agent_message must not be promoted to a final summary");
+		assertEquals(null, output.structuredPayload(),
+			"plain agent_message is not a structured final-answer candidate");
 	}
 
 	@Test

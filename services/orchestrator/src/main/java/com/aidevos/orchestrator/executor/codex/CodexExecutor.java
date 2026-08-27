@@ -6,6 +6,7 @@ import java.util.Map;
 import com.aidevos.orchestrator.approval.CodingApprovalRequest;
 import com.aidevos.orchestrator.approval.CodingApprovalService;
 import com.aidevos.orchestrator.approval.ApprovalStatus;
+import com.aidevos.orchestrator.analysis.AnalysisPayloadValidator;
 import com.aidevos.orchestrator.execution.ArtifactContentLimiter;
 import com.aidevos.orchestrator.execution.CodeChangeProposalParser;
 import com.aidevos.orchestrator.execution.ExecutionArtifact;
@@ -49,6 +50,7 @@ public class CodexExecutor implements AgentExecutor {
 	private final PlanApprovalService planApprovalService;
 	private final ModelResolver modelResolver;
 	private final CodexErrorClassifier errorClassifier;
+	private final AnalysisPayloadValidator analysisPayloadValidator;
 
 	public CodexExecutor(CommandExecutor commandExecutor, WorkspaceResolver workspaceResolver,
 			GitInspector gitInspector, CodexResultMapper resultMapper,
@@ -57,7 +59,7 @@ public class CodexExecutor implements AgentExecutor {
 			UntrackedArtifactCollector untrackedArtifactCollector) {
 		this(commandExecutor, workspaceResolver, gitInspector, resultMapper, approvalService,
 			artifactContentLimiter, codexProperties, commandBuilder, untrackedArtifactCollector,
-			null, null, null);
+			null, null, null, new AnalysisPayloadValidator());
 	}
 
 	public CodexExecutor(CommandExecutor commandExecutor, WorkspaceResolver workspaceResolver,
@@ -67,7 +69,7 @@ public class CodexExecutor implements AgentExecutor {
 			UntrackedArtifactCollector untrackedArtifactCollector, PlanApprovalService planApprovalService) {
 		this(commandExecutor, workspaceResolver, gitInspector, resultMapper, approvalService,
 			artifactContentLimiter, codexProperties, commandBuilder, untrackedArtifactCollector,
-			planApprovalService, null, null);
+			planApprovalService, null, null, new AnalysisPayloadValidator());
 	}
 
 	public CodexExecutor(CommandExecutor commandExecutor, WorkspaceResolver workspaceResolver,
@@ -78,7 +80,18 @@ public class CodexExecutor implements AgentExecutor {
 			ModelResolver modelResolver) {
 		this(commandExecutor, workspaceResolver, gitInspector, resultMapper, approvalService,
 			artifactContentLimiter, codexProperties, commandBuilder, untrackedArtifactCollector,
-			planApprovalService, modelResolver, new CodexErrorClassifier());
+			planApprovalService, modelResolver, new CodexErrorClassifier(), new AnalysisPayloadValidator());
+	}
+
+	public CodexExecutor(CommandExecutor commandExecutor, WorkspaceResolver workspaceResolver,
+			GitInspector gitInspector, CodexResultMapper resultMapper,
+			CodingApprovalService approvalService, ArtifactContentLimiter artifactContentLimiter,
+			CodexProperties codexProperties, CodexCommandBuilder commandBuilder,
+			UntrackedArtifactCollector untrackedArtifactCollector, PlanApprovalService planApprovalService,
+			ModelResolver modelResolver, CodexErrorClassifier errorClassifier) {
+		this(commandExecutor, workspaceResolver, gitInspector, resultMapper, approvalService,
+			artifactContentLimiter, codexProperties, commandBuilder, untrackedArtifactCollector,
+			planApprovalService, modelResolver, errorClassifier, new AnalysisPayloadValidator());
 	}
 
 	@org.springframework.beans.factory.annotation.Autowired
@@ -87,7 +100,8 @@ public class CodexExecutor implements AgentExecutor {
 			CodingApprovalService approvalService, ArtifactContentLimiter artifactContentLimiter,
 			CodexProperties codexProperties, CodexCommandBuilder commandBuilder,
 			UntrackedArtifactCollector untrackedArtifactCollector, PlanApprovalService planApprovalService,
-			ModelResolver modelResolver, CodexErrorClassifier errorClassifier) {
+			ModelResolver modelResolver, CodexErrorClassifier errorClassifier,
+			AnalysisPayloadValidator analysisPayloadValidator) {
 		this.commandExecutor = commandExecutor;
 		this.workspaceResolver = workspaceResolver;
 		this.gitInspector = gitInspector;
@@ -100,6 +114,7 @@ public class CodexExecutor implements AgentExecutor {
 		this.planApprovalService = planApprovalService;
 		this.modelResolver = modelResolver;
 		this.errorClassifier = errorClassifier;
+		this.analysisPayloadValidator = analysisPayloadValidator;
 	}
 
 	@Override
@@ -262,13 +277,25 @@ public class CodexExecutor implements AgentExecutor {
 			String approvalId, boolean projectAnalysis, boolean proposalMode, ResolvedModel resolved) {
 		ExecutionResult result = new ExecutionResult();
 		result.setSuccess(executionResult.success());
+		AnalysisPayloadValidator.ValidatedAnalysis validatedAnalysis = null;
+		if (executionResult.success() && projectAnalysis) {
+			try {
+				validatedAnalysis = analysisPayloadValidator.parseFinalAnswer(codexOutput.structuredPayload());
+			}
+			catch (IllegalArgumentException exception) {
+				result.setSuccess(false);
+				result.setMessage("AI final answer required: model output did not satisfy the Analysis Schema");
+				result.getMetadata().put("errorCode", "AI_FINAL_ANSWER_REQUIRED");
+				result.getMetadata().put("errorMessage", result.getMessage());
+			}
+		}
 		applyModelEvidence(result, resolved);
-		if (executionResult.success()) {
+		if (result.isSuccess()) {
 			result.setMessage("Task executed successfully");
-			result.setOutput(codexOutput.summary() == null
+			result.setOutput(validatedAnalysis != null ? validatedAnalysis.summary() : codexOutput.summary() == null
 				? executionResult.stdout() : codexOutput.summary());
 		}
-		else {
+		else if (!executionResult.success()) {
 			String structuredError = codexOutput.failureMessage();
 			String errorCode = errorClassifier == null ? null
 				: errorClassifier.classify(structuredError, codexOutput.failureType());
@@ -298,9 +325,9 @@ public class CodexExecutor implements AgentExecutor {
 			newUntrackedFiles(before, after)));
 		result.getArtifacts().add(textArtifact("codex-events", "codex-events.jsonl",
 			executionResult.stdout()));
-		if (executionResult.success() && projectAnalysis && codexOutput.structuredPayload() != null) {
+		if (result.isSuccess() && projectAnalysis && validatedAnalysis != null) {
 			ExecutionArtifact analysis = textArtifact("analysis-result", "analysis-result.json",
-				codexOutput.structuredPayload());
+				validatedAnalysis.canonicalJson());
 			analysis.setMediaType("application/json");
 			result.getArtifacts().add(analysis);
 		}
@@ -323,16 +350,17 @@ public class CodexExecutor implements AgentExecutor {
 				result.getArtifacts().add(proposal);
 			}
 		}
-		ExecutionArtifact summary = textArtifact("codex-result", "codex-result.txt",
-			result.getOutput());
-		summary.getMetadata().put("threadId", codexOutput.threadId());
-		summary.getMetadata().put("workspace", executionResult.workspace());
-		summary.getMetadata().put("sandbox", sandbox.cliValue());
-		summary.getMetadata().put("branch", after.branch().trim());
-		summary.getMetadata().put("beforeHead", before.head().trim());
-		summary.getMetadata().put("afterHead", after.head().trim());
-		summary.getMetadata().put("exitCode", executionResult.exitCode());
-		result.getArtifacts().add(summary);
+		if (!projectAnalysis) {
+			ExecutionArtifact summary = textArtifact("codex-result", "codex-result.txt", result.getOutput());
+			summary.getMetadata().put("threadId", codexOutput.threadId());
+			summary.getMetadata().put("workspace", executionResult.workspace());
+			summary.getMetadata().put("sandbox", sandbox.cliValue());
+			summary.getMetadata().put("branch", after.branch().trim());
+			summary.getMetadata().put("beforeHead", before.head().trim());
+			summary.getMetadata().put("afterHead", after.head().trim());
+			summary.getMetadata().put("exitCode", executionResult.exitCode());
+			result.getArtifacts().add(summary);
+		}
 		result.getMetadata().put("workspace", executionResult.workspace());
 		result.getMetadata().put("sandbox", sandbox.cliValue());
 		result.getMetadata().put("branch", after.branch().trim());

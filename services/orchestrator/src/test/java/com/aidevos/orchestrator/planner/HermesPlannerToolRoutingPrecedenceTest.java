@@ -105,6 +105,11 @@ class HermesPlannerToolRoutingPrecedenceTest {
 			"analyze-project".equals(s.id())
 				&& s.executionType() == StepExecutionType.AI_STEP),
 			"纯分析 goal 必须保持 project-analysis 行为（analyze-project AI_STEP）");
+		PlanStep analysis = draft.steps().stream().filter(s -> "analyze-project".equals(s.id()))
+			.findFirst().orElseThrow();
+		assertEquals("analysis-result", analysis.expectedArtifacts().getFirst().type());
+		assertEquals("analysis-result.json", analysis.expectedArtifacts().getFirst().name());
+		assertEquals("application/json", analysis.expectedArtifacts().getFirst().mediaType());
 	}
 
 	/** 6. READ_ONLY + workspace + 普通代码分析 goal → 不破坏原 project-analysis 行为。 */

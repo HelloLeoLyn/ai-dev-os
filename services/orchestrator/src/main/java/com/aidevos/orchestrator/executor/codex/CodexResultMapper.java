@@ -81,7 +81,7 @@ public class CodexResultMapper {
 			return summary == null ? text : summary;
 		}
 		catch (Exception ignored) {
-			return text;
+			return null;
 		}
 	}
 
