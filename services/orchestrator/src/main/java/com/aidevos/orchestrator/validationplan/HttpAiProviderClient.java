@@ -76,9 +76,8 @@ public class HttpAiProviderClient implements AiProviderClient {
 				.send(request, HttpResponse.BodyHandlers.ofString());
 			status = response.statusCode();
 			providerRequestId = requestId(response);
-			if (response.statusCode() != 200) {
-				throw new IllegalStateException("AI provider returned HTTP "
-					+ response.statusCode());
+			if (response.statusCode() < 200 || response.statusCode() >= 300) {
+				throw providerFailure(response, providerRequestId);
 			}
 			Map<?, ?> json = mapper.readValue(response.body(), Map.class);
 			java.util.List<?> choices = (java.util.List<?>) json.get("choices");
@@ -103,6 +102,78 @@ public class HttpAiProviderClient implements AiProviderClient {
 			throw new IllegalStateException("AI provider call failed: " + exception.getMessage(),
 				exception);
 		}
+	}
+
+	private ProviderHttpException providerFailure(HttpResponse<String> response,
+			String providerRequestId) {
+		Map<?, ?> error = errorObject(response.body());
+		String providerErrorCode = safeEvidence(value(error, "code"));
+		String providerErrorType = safeEvidence(value(error, "type"));
+		String responseSummary = error.isEmpty()
+			? "Non-JSON provider error response"
+			: safeEvidence(value(error, "message"));
+		String challengeHeader = response.statusCode() == 407
+			? "Proxy-Authenticate" : "WWW-Authenticate";
+		String challenge = safeEvidence(response.headers().firstValue(challengeHeader).orElse(null));
+		return new ProviderHttpException(response.statusCode(), normalizedErrorCode(
+			response.statusCode(), providerErrorCode, providerErrorType), providerRequestId,
+			challenge, providerErrorCode, providerErrorType, responseSummary);
+	}
+
+	private Map<?, ?> errorObject(String responseBody) {
+		if (responseBody == null || responseBody.isBlank()) return Map.of();
+		try {
+			Map<?, ?> root = mapper.readValue(responseBody, Map.class);
+			Object nested = root.get("error");
+			return nested instanceof Map<?, ?> error ? error : root;
+		}
+		catch (Exception ignored) {
+			// Raw non-JSON response bodies are never retained in exceptions or logs.
+			return Map.of();
+		}
+	}
+
+	private String value(Map<?, ?> source, String key) {
+		Object value = source.get(key);
+		return value == null ? null : String.valueOf(value);
+	}
+
+	private String normalizedErrorCode(int status, String providerErrorCode,
+			String providerErrorType) {
+		if (status == 401) return "PROVIDER_AUTHENTICATION_FAILED";
+		if (status == 407) return "PROXY_AUTHENTICATION_FAILED";
+		if (status == 429) return "RATE_LIMITED";
+		if (status >= 500) return "TEMPORARY_PROVIDER_FAILURE";
+		if (status == 403) {
+			return explicitInvalidCredential(providerErrorCode, providerErrorType)
+				? "PROVIDER_AUTHENTICATION_FAILED" : "PROVIDER_ACCESS_DENIED";
+		}
+		return "PROVIDER_HTTP_ERROR";
+	}
+
+	private boolean explicitInvalidCredential(String... values) {
+		for (String value : values) {
+			if (value == null) continue;
+			String normalized = value.toLowerCase(java.util.Locale.ROOT)
+				.replace('-', '_').replace(' ', '_');
+			if (normalized.contains("invalid_api_key")
+					|| normalized.contains("revoked_api_key")
+					|| normalized.contains("invalid_credential")
+					|| normalized.contains("revoked_credential")
+					|| normalized.contains("invalid_token")
+					|| normalized.contains("revoked_token")) return true;
+		}
+		return false;
+	}
+
+	private String safeEvidence(String value) {
+		if (value == null || value.isBlank()) return null;
+		String safe = redactor.redact(value)
+			.replaceAll("(?i)(proxy-authorization|authorization)\\s*[:=]\\s*[^\\s,;}]+",
+				"$1=[REDACTED]")
+			.replaceAll("(?i)bearer\\s+(?![A-Za-z][A-Za-z0-9_-]*=)[A-Za-z0-9._~+/-]+",
+				"Bearer [REDACTED]");
+		return safe.length() <= 240 ? safe : safe.substring(0, 240) + "…";
 	}
 
 	private String requestId(HttpResponse<?> response) {

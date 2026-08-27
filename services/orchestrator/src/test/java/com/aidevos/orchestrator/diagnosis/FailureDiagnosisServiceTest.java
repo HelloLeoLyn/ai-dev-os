@@ -241,6 +241,59 @@ class FailureDiagnosisServiceTest {
 		assertTrue(rootCause.contains("401"), "rootCause 说明 Provider 返回 401/403");
 	}
 
+	@Test
+	void structuredProviderAccessDeniedUsesPermissionAndHumanIntervention() {
+		FailureDiagnosis diagnosis = service.diagnose(evidence(
+			failedTask("task-access", "Provider access denied"),
+			execution("PROVIDER_ACCESS_DENIED",
+				"Structured generation failed: AI provider returned HTTP 403", null, null), null));
+
+		assertEquals("PROVIDER_ACCESS_DENIED", diagnosis.code());
+		assertEquals(FailureCategory.PERMISSION, diagnosis.category());
+		assertEquals(RecommendedAction.HUMAN_INTERVENTION, diagnosis.recommendedAction());
+		assertFalse(diagnosis.retryable());
+	}
+
+	@Test
+	void historicalUnknown403FailsClosedAsAccessDenied() {
+		FailureDiagnosis diagnosis = service.diagnose(evidence(
+			failedTask("task-old-403", "Provider forbidden"),
+			execution("STRUCTURED_GENERATION_FAILED",
+				"Structured generation failed: AI provider returned HTTP 403 Forbidden",
+				null, null), null));
+
+		assertEquals("PROVIDER_ACCESS_DENIED", diagnosis.code());
+		assertEquals(FailureCategory.PERMISSION, diagnosis.category());
+	}
+
+	@Test
+	void structuredProxyAuthenticationFailureIsNotProviderAuthentication() {
+		FailureDiagnosis diagnosis = service.diagnose(evidence(
+			failedTask("task-proxy", "Proxy authentication failed"),
+			execution("PROXY_AUTHENTICATION_FAILED",
+				"Structured generation failed: HTTP 407", null, null), null));
+
+		assertEquals("PROXY_AUTHENTICATION_FAILED", diagnosis.code());
+		assertEquals(FailureCategory.CONFIGURATION, diagnosis.category());
+		assertEquals(RecommendedAction.HUMAN_INTERVENTION, diagnosis.recommendedAction());
+		assertFalse(diagnosis.retryable());
+	}
+
+	@Test
+	void structuredRateLimitAndTemporaryProviderFailureKeepRetrySemantics() {
+		FailureDiagnosis rateLimit = service.diagnose(evidence(
+			failedTask("task-429", "rate limited"),
+			execution("RATE_LIMITED", "HTTP 429", null, null), null));
+		FailureDiagnosis temporary = service.diagnose(evidence(
+			failedTask("task-503", "provider unavailable"),
+			execution("TEMPORARY_PROVIDER_FAILURE", "HTTP 503", null, null), null));
+
+		assertEquals(RecommendedAction.RETRY, rateLimit.recommendedAction());
+		assertTrue(rateLimit.retryable());
+		assertEquals(RecommendedAction.RETRY, temporary.recommendedAction());
+		assertTrue(temporary.retryable());
+	}
+
 	/** B. taskError/errorMessage/message 重复 → evidence 去重，不出现三份相同长文本 */
 	@Test
 	void unknownEvidenceDeduplicatesRepeatedRawError() {

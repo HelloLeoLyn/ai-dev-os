@@ -260,8 +260,43 @@ public class FailureDiagnosisService {
 				fingerprint("MODEL", "AGENT_DEFAULT_MODEL_MISSING",
 					"no model requested and no agent default", "model-resolution"));
 		}
-		// 通用规则：AI Provider 认证失败（不绑定具体 provider，不按 URL 判断）
-		if (isProviderAuthenticationFailure(combined)) {
+		// Provider HTTP 结构化错误码优先；字符串识别仅兼容历史 ExecutionRecord。
+		if (containsAny(errorCode, "PROVIDER_ACCESS_DENIED")) {
+			return build(taskId, "EXECUTION", "Code Generation", stepId, errorCode,
+				"PROVIDER_ACCESS_DENIED", FailureCategory.PERMISSION,
+				"AI provider access denied",
+				"Provider returned HTTP 403 without explicit invalid/revoked credential evidence.",
+				evidenceItems, RecommendedAction.HUMAN_INTERVENTION, false,
+				fingerprint("PERMISSION", "PROVIDER_ACCESS_DENIED",
+					"provider access denied", "code-generation"));
+		}
+		if (containsAny(errorCode, "PROXY_AUTHENTICATION_FAILED")) {
+			return build(taskId, "EXECUTION", "Code Generation", stepId, errorCode,
+				"PROXY_AUTHENTICATION_FAILED", FailureCategory.CONFIGURATION,
+				"HTTP proxy authentication failed",
+				"The configured HTTP proxy rejected or did not receive valid proxy credentials (HTTP 407).",
+				evidenceItems, RecommendedAction.HUMAN_INTERVENTION, false,
+				fingerprint("CONFIGURATION", "PROXY_AUTHENTICATION_FAILED",
+					"proxy authentication failed", "code-generation"));
+		}
+		if (containsAny(errorCode, "RATE_LIMITED")) {
+			return build(taskId, "EXECUTION", "Code Generation", stepId, errorCode,
+				"RATE_LIMITED", FailureCategory.MODEL, "AI provider rate limited the request",
+				firstNonBlank(errorMessage, "Provider returned HTTP 429."), evidenceItems,
+				RecommendedAction.RETRY, true,
+				fingerprint("MODEL", "RATE_LIMITED", "provider rate limited", "code-generation"));
+		}
+		if (containsAny(errorCode, "TEMPORARY_PROVIDER_FAILURE")) {
+			return build(taskId, "EXECUTION", "Code Generation", stepId, errorCode,
+				"TEMPORARY_PROVIDER_FAILURE", FailureCategory.MODEL,
+				"Temporary AI provider failure",
+				firstNonBlank(errorMessage, "Provider returned a temporary HTTP 5xx response."),
+				evidenceItems, RecommendedAction.RETRY, true,
+				fingerprint("MODEL", "TEMPORARY_PROVIDER_FAILURE",
+					"temporary provider failure", "code-generation"));
+		}
+		if (containsAny(errorCode, "PROVIDER_AUTHENTICATION_FAILED")
+				|| isProviderAuthenticationFailure(combined)) {
 			List<String> authEvidence = authenticationEvidence(combined, execution);
 			// STRUCTURED-GENERATION-CREDENTIAL-CLOSED-LOOP-V1：
 			// 无工具结构化生成（STRUCTURED_GENERATION_FAILED）的 401/403 发生在 Code Generation 阶段；
@@ -277,6 +312,15 @@ public class FailureDiagnosisService {
 				authEvidence, RecommendedAction.FIX_CONFIGURATION, true,
 				fingerprint("CONFIGURATION", "PROVIDER_AUTHENTICATION_FAILED",
 					"provider authentication failed", "model-resolution"));
+		}
+		if (isHistoricalProviderForbidden(combined)) {
+			return build(taskId, "EXECUTION", "Code Generation", stepId,
+				firstNonBlank(errorCode, "PROVIDER_ACCESS_DENIED"), "PROVIDER_ACCESS_DENIED",
+				FailureCategory.PERMISSION, "AI provider access denied",
+				"Provider returned HTTP 403 without explicit invalid/revoked credential evidence.",
+				evidenceItems, RecommendedAction.HUMAN_INTERVENTION, false,
+				fingerprint("PERMISSION", "PROVIDER_ACCESS_DENIED",
+					"provider access denied", "code-generation"));
 		}
 		// 规则 3：MODE_CONFLICT → TASK_MODE_CONFLICT
 		if (containsAny(combined, "MODE_CONFLICT")) {
@@ -476,6 +520,12 @@ public class FailureDiagnosisService {
 			"Authentication failed", "Authentication Fails", "authentication failed",
 			"invalid api key", "invalid API key", "invalid token", "invalid credential");
 		return http401 || authPhrase;
+	}
+
+	private static boolean isHistoricalProviderForbidden(String combined) {
+		if (combined == null) return false;
+		return java.util.regex.Pattern.compile("(?i)\\b(?:HTTP(?: status)?\\s*)?403\\b|\\bForbidden\\b")
+			.matcher(combined).find();
 	}
 
 	/**

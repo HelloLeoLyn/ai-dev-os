@@ -129,6 +129,34 @@ class RecoveryCoordinatorTest {
 		verify(deliveryPipelineService, never()).advance(anyString());
 	}
 
+	@Test
+	void providerAndProxyAccessFailuresNeverRetryAutomatically() {
+		for (String code : List.of("PROVIDER_ACCESS_DENIED", "PROXY_AUTHENTICATION_FAILED")) {
+			when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis(code,
+				FailureCategory.PERMISSION, "EXECUTION", "fp-" + code, List.of(code)));
+
+			RecoveryDecision decision = coordinator.decide(TASK_ID);
+
+			assertEquals(RecoveryAction.HUMAN_INTERVENTION, decision.action());
+			assertFalse(decision.automaticAllowed());
+		}
+		verify(taskCenterService, never()).retryExecution(TASK_ID);
+	}
+
+	@Test
+	void rateLimitAndTemporaryProviderFailureKeepFiniteAutomaticRetry() {
+		for (String code : List.of("RATE_LIMITED", "TEMPORARY_PROVIDER_FAILURE")) {
+			when(diagnosisService.diagnose(TASK_ID)).thenReturn(diagnosis(code,
+				FailureCategory.MODEL, "EXECUTION", "fp-" + code, List.of(code)));
+
+			RecoveryDecision decision = coordinator.decide(TASK_ID);
+
+			assertEquals(RecoveryAction.RETRY_EXECUTION, decision.action());
+			assertTrue(decision.automaticAllowed());
+			assertEquals(1, decision.maxAttempts());
+		}
+	}
+
 	/** 3. TEST_FAILED → HUMAN_INTERVENTION → 不进行无意义自动重跑 */
 	@Test
 	void testFailedNeverAutoRerun() {

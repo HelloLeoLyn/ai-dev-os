@@ -11,6 +11,7 @@ import com.aidevos.orchestrator.executor.codex.CodexOutputSchemaProvider;
 import com.aidevos.orchestrator.modelregistry.ModelResolver;
 import com.aidevos.orchestrator.modelregistry.ResolvedModel;
 import com.aidevos.orchestrator.validationplan.AiProviderClient;
+import com.aidevos.orchestrator.validationplan.ProviderHttpException;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 
@@ -162,6 +163,36 @@ class StructuredGenerationExecutorTest {
 			"Provider 失败必须透传可诊断信息");
 		assertTrue(result.getArtifacts().isEmpty(),
 			"Provider 不可用时不产出任何 artifact，绝不回退 Codex CLI");
+	}
+
+	@Test
+	void typedProviderHttpFailureUsesNormalizedExecutionErrorCode() {
+		when(providerClient.chatCompletion(org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
+			.thenThrow(new ProviderHttpException(403, "PROVIDER_ACCESS_DENIED", "req-1",
+				null, "model_access_denied", "permission_error", "access denied"));
+
+		ExecutionResult result = executor().execute(context());
+
+		assertFalse(result.isSuccess());
+		assertEquals("PROVIDER_ACCESS_DENIED", result.getMetadata().get("errorCode"));
+		assertTrue(result.getMessage().contains("HTTP 403"));
+		assertTrue(result.getArtifacts().isEmpty());
+	}
+
+	@Test
+	void typedRateLimitKeepsExistingRetryableErrorCode() {
+		when(providerClient.chatCompletion(org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString()))
+			.thenThrow(new ProviderHttpException(429, "RATE_LIMITED", "req-2", null,
+				"rate_limit", "rate_limit_error", "slow down"));
+
+		ExecutionResult result = executor().execute(context());
+
+		assertFalse(result.isSuccess());
+		assertEquals("RATE_LIMITED", result.getMetadata().get("errorCode"));
 	}
 
 	@Test

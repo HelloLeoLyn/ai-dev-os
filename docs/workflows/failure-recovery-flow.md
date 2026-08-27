@@ -28,6 +28,25 @@ RETRY 不再从 `Job.taskSnapshot` 解析旧 `TaskDefinition`，也不由 Recove
 READY ExecutionWorkspace 和成功 StepRun；仅由 PlanScheduler 为失败 StepRun 创建新
 StepAttempt，后续 Job、ExecutionAttempt、ExecutionRecord 由 canonical 执行链自然产生。
 
+## Provider HTTP 失败分类与恢复
+
+`HttpAiProviderClient` 将脱敏的结构化 HTTP 证据经 `ProviderHttpException` 交给
+`StructuredGenerationExecutor`，再由 `FailureDiagnosisService` 和 `RecoveryPolicy`
+沿既有失败闭环处理：
+
+| HTTP 响应 | 归一化错误码 | 恢复策略 |
+|---|---|---|
+| 401 | `PROVIDER_AUTHENTICATION_FAILED` | 人工介入，不自动重试 |
+| 403（明确 invalid/revoked credential 证据） | `PROVIDER_AUTHENTICATION_FAILED` | 人工介入，不自动重试 |
+| 403（其他访问拒绝） | `PROVIDER_ACCESS_DENIED` | 人工介入，不自动重试 |
+| 407 | `PROXY_AUTHENTICATION_FAILED` | 人工介入，不自动重试 |
+| 429 | `RATE_LIMITED` | 受 execution/recovery budget 约束的有限重试 |
+| 5xx | `TEMPORARY_PROVIDER_FAILURE` | 受 execution/recovery budget 约束的有限重试 |
+
+403 不按 URL、普通 message 关键字或账户/模型/WAF 细类猜测；只有结构化 error
+code/type 中明确的无效或吊销凭据证据才覆盖默认的访问拒绝分类。原始响应 body 和
+请求凭据不进入异常、ExecutionRecord 或日志；非 JSON body 仅记录固定摘要。
+
 ## 允许动作（ActionCatalog 现状，implemented=false 项如实记录）
 
 - implemented：VIEW_DETAILS / RETRY / REFRESH / CANCEL

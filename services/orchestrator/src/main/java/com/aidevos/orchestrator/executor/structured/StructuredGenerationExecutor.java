@@ -12,6 +12,7 @@ import com.aidevos.orchestrator.modelregistry.ModelResolutionException;
 import com.aidevos.orchestrator.modelregistry.ModelResolver;
 import com.aidevos.orchestrator.modelregistry.ResolvedModel;
 import com.aidevos.orchestrator.validationplan.AiProviderClient;
+import com.aidevos.orchestrator.validationplan.ProviderHttpException;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
@@ -86,6 +87,10 @@ public class StructuredGenerationExecutor implements AgentExecutor {
 			content = providerClient.chatCompletion(requestContext(context, resolved),
 				resolved.baseUrl(), credential,
 				resolved.resolvedModelId(), systemPrompt, userPrompt);
+		}
+		catch (ProviderHttpException exception) {
+			return failure("Structured generation failed: " + exception.getMessage(),
+				exception.getNormalizedErrorCode(), resolved);
 		}
 		catch (RuntimeException exception) {
 			// Provider 不可用 / timeout / 4xx：明确失败，绝不回退 Codex CLI。

@@ -52,6 +52,10 @@ public class RecoveryPolicy {
 		// ---- 配置/权限/认证/模型：绝不自动 Retry ----
 		Map.entry("PROVIDER_AUTHENTICATION_FAILED",
 			PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),
+		Map.entry("PROVIDER_ACCESS_DENIED",
+			PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),
+		Map.entry("PROXY_AUTHENTICATION_FAILED",
+			PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),
 		Map.entry("MODEL_NOT_FOUND", PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),
 		Map.entry("AGENT_DEFAULT_MODEL_MISSING",
 			PolicyEntry.human(RecoveryAction.HUMAN_INTERVENTION)),
