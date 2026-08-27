@@ -1,4 +1,5 @@
 export type ProjectStatus = 'ACTIVE' | 'DISABLED' | 'ARCHIVED'
+export type DeliveryMode = 'LOCAL_ONLY' | 'REMOTE_REQUIRED'
 
 export interface Project {
   projectId: string
@@ -7,6 +8,7 @@ export interface Project {
   description: string | null
   repositoryUrl: string | null
   defaultBranch: string | null
+  deliveryMode: DeliveryMode
   status: ProjectStatus
   createdAt: string
   updatedAt: string
@@ -18,4 +20,9 @@ export interface CreateProjectRequest {
   description?: string
   repositoryUrl?: string
   defaultBranch?: string
+  deliveryMode?: DeliveryMode
+}
+
+export interface UpdateProjectRequest {
+  deliveryMode: DeliveryMode
 }

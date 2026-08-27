@@ -208,23 +208,46 @@ public class RecoveryProjectionService {
 
 		// pipeline 存在：终态优先
 		if (isTaskCompleted(task)) {
-			return completedProjection(task, pipeline, entities);
+			return mergeDeliveryFacts(task, pipeline, completedProjection(task, pipeline, entities));
 		}
 		if (isTaskFailedTerminal(task)) {
 			if (pipeline.getStatus() == DeliveryStatus.FAILED) {
-				return failedProjection(task, pipeline, diagnosis, entities);
+				return mergeDeliveryFacts(task, pipeline, failedProjection(task, pipeline, diagnosis, entities));
 			}
 			return failedTerminalProjection(task, diagnosis);
 		}
 		if (pipeline.getStatus() == DeliveryStatus.COMPLETE) {
-			return completedProjection(task, pipeline, entities);
+			return mergeDeliveryFacts(task, pipeline, completedProjection(task, pipeline, entities));
 		}
 		if (pipeline.getStatus() == DeliveryStatus.FAILED) {
-			return failedProjection(task, pipeline, diagnosis, entities);
+			return mergeDeliveryFacts(task, pipeline, failedProjection(task, pipeline, diagnosis, entities));
 		}
 		// RUNNING / WAITING_APPROVAL：按真实实体推导 stage 并投影
 		Stage stage = deriveStage(pipeline, entities);
-		return stageProjection(task, pipeline, entities, stage, diagnosis);
+		return mergeDeliveryFacts(task, pipeline,
+			stageProjection(task, pipeline, entities, stage, diagnosis));
+	}
+
+	private RecoveryProjection mergeDeliveryFacts(TaskRecord task, DeliveryPipeline pipeline,
+			RecoveryProjection projection) {
+		List<Stage> completed = new ArrayList<>(frontCompletedStages(preDeliverySnapshot(task)));
+		DeliveryEntities entities = entities(pipeline);
+		if (entities.commit != null && entities.commit.getStatus() == CommitStatus.SUCCESS
+				&& !completed.contains(Stage.PROMOTION)) {
+			completed.add(Stage.PROMOTION);
+		}
+		for (Stage stage : projection.recoveryPoint().completedStages()) {
+			if (!completed.contains(stage)) completed.add(stage);
+		}
+		List<Stage> skipped = pipeline.getSkippedStages().stream()
+			.map(stageCatalog::fromDeliveryStage).filter(java.util.Objects::nonNull)
+			.distinct().toList();
+		RecoveryPoint point = new RecoveryPoint(projection.recoveryPoint().stage(),
+			projection.recoveryPoint().resumeFrom(), completed,
+			projection.recoveryPoint().willRerunStages(), skipped);
+		return new RecoveryProjection(projection.taskId(), projection.currentStage(),
+			projection.progressState(), projection.blocker(), projection.allowedActions(),
+			projection.progressEvidence(), point, projection.generatedAt());
 	}
 
 	// ==================== Consistency（§十二） ====================
@@ -1829,8 +1852,10 @@ public class RecoveryProjectionService {
 			// REVIEW 必须排在 EXECUTION 之后：仅凭孤立 review 证据不得越级标记完成
 			completed.add(Stage.REVIEW);
 		}
-		if (snap.workspace() != null
-				&& snap.workspace().getStatus() == ExecutionWorkspaceStatus.PROMOTED) {
+		if ((snap.workspace() != null
+				&& snap.workspace().getStatus() == ExecutionWorkspaceStatus.PROMOTED)
+				|| (snap.change() != null
+					&& snap.change().getStatus() == ChangeStatus.COMMITTED)) {
 			completed.add(Stage.PROMOTION);
 		}
 		if (snap.change() != null) {
@@ -1915,7 +1940,7 @@ public class RecoveryProjectionService {
 			return Stage.REMOTE_PUSH;
 		}
 		if (e.commit != null) {
-			return Stage.COMMIT;
+			return e.commit.getStatus() == CommitStatus.SUCCESS ? Stage.REMOTE_PUSH : Stage.COMMIT;
 		}
 		if (e.gate != null) {
 			return Stage.QUALITY_GATE;

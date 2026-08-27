@@ -501,7 +501,6 @@ class PostgresRepositoryIntegrationTest {
 		com.aidevos.orchestrator.remote.RemoteGitService remoteGit =
 			new com.aidevos.orchestrator.remote.RemoteGitService(remotes, commitService,
 				workspaces, git, AuditService.noop(), approvalService);
-		commitService.setRemoteGitService(remoteGit);
 
 		ChangeSet change = changeService.createChange("task-handoff", "workspace-handoff",
 			"project-1", "exec-handoff", "ai-dev-os/task/task-handoff");

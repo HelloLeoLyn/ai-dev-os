@@ -154,7 +154,8 @@ class PostgresPullRequestRepositoryTest {
 			mock(ChangeService.class), mock(ValidationService.class),
 			mock(QualityGateService.class), commitService, mock(RemoteGitService.class),
 			mock(RemotePushApprovalService.class), pullRequestService, ciService,
-			AuditService.noop());
+			AuditService.noop(), mock(com.aidevos.orchestrator.taskcenter.TaskCenterService.class),
+			mock(com.aidevos.orchestrator.project.ProjectService.class));
 
 		// 重启后恢复 pipeline（重启前持久化的全部绑定），停在 CI_CHECKING + RUNNING
 		DeliveryPipeline pipeline = new DeliveryPipeline("task-d", NOW);

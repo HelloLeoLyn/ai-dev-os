@@ -76,7 +76,9 @@ class DeliveryPipelineServiceRetryValidationTest {
 	void setUp() {
 		service = new DeliveryPipelineService(repository, changeService, validationService,
 			qualityGateService, commitService, remoteGitService, approvalService,
-			pullRequestService, ciService, auditService);
+			pullRequestService, ciService, auditService,
+			mock(com.aidevos.orchestrator.taskcenter.TaskCenterService.class),
+			mock(com.aidevos.orchestrator.project.ProjectService.class));
 		service.setExecutionWorkspaceService(executionWorkspaceService);
 	}
 

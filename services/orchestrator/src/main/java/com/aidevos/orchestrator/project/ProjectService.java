@@ -64,7 +64,8 @@ public class ProjectService {
 		String projectId = "project-" + UUID.randomUUID();
 		Project project = new Project(projectId, request.name().trim(), path,
 			request.description(), ProjectStatus.ACTIVE, Instant.now(), Instant.now(),
-			repositoryUrl, defaultBranch);
+			repositoryUrl, defaultBranch, request.deliveryMode() == null
+				? DeliveryMode.LOCAL_ONLY : request.deliveryMode());
 		repository.save(project);
 		auditService.projectEvent(EventType.PROJECT_CREATED, projectId,
 			"Project created: " + project.getName(),
@@ -74,6 +75,18 @@ public class ProjectService {
 		if (currentProjectId == null) {
 			currentProjectId = projectId;
 		}
+		return project;
+	}
+
+	public Optional<Project> updateProject(String projectId, UpdateProjectRequest request) {
+		if (request == null || request.deliveryMode() == null) {
+			throw new IllegalArgumentException("Delivery mode is required");
+		}
+		Optional<Project> project = getProject(projectId);
+		project.ifPresent(value -> {
+			value.updateDeliveryMode(request.deliveryMode());
+			repository.save(value);
+		});
 		return project;
 	}
 

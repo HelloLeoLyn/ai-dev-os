@@ -1,6 +1,6 @@
 import { apiClient } from './client'
 import type { AgentMetrics } from '../types/agentMetrics'
-import type { CreateProjectRequest, Project } from '../types/project'
+import type { CreateProjectRequest, Project, UpdateProjectRequest } from '../types/project'
 import type { CreateTaskRequest, TaskRecord } from '../types/task'
 import type { Workspace } from '../types/workspace'
 
@@ -14,6 +14,10 @@ export function getProject(projectId: string): Promise<Project> {
 
 export function createProject(request: CreateProjectRequest): Promise<Project> {
   return apiClient.post<Project>('/api/projects', request)
+}
+
+export function updateProject(projectId: string, request: UpdateProjectRequest): Promise<Project> {
+  return apiClient.put<Project>(`/api/projects/${encodeURIComponent(projectId)}`, request)
 }
 
 export function setProjectActive(projectId: string): Promise<Project> {

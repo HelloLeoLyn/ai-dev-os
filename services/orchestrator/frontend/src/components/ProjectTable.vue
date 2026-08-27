@@ -54,6 +54,7 @@ function formatDate(value: string): string {
         <StatusBadge :status="row.status" size="small" />
       </template>
     </el-table-column>
+	<el-table-column prop="deliveryMode" label="交付模式" min-width="130" />
     <el-table-column label="创建时间" min-width="150">
       <template #default="{ row }: { row: Project }">
         {{ formatDate(row.createdAt) }}

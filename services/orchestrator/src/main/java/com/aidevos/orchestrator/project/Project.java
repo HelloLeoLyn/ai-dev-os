@@ -14,6 +14,7 @@ public class Project {
 	private final String description;
 	private final String repositoryUrl;
 	private final String defaultBranch;
+	private volatile DeliveryMode deliveryMode;
 	private final Instant createdAt;
 	private volatile ProjectStatus status;
 	private volatile Instant updatedAt;
@@ -26,15 +27,29 @@ public class Project {
 	public Project(String projectId, String name, String path, String description,
 			ProjectStatus status, Instant createdAt, Instant updatedAt,
 			String repositoryUrl, String defaultBranch) {
+		this(projectId, name, path, description, status, createdAt, updatedAt,
+			repositoryUrl, defaultBranch, DeliveryMode.LOCAL_ONLY);
+	}
+
+	public Project(String projectId, String name, String path, String description,
+			ProjectStatus status, Instant createdAt, Instant updatedAt,
+			String repositoryUrl, String defaultBranch, DeliveryMode deliveryMode) {
 		this.projectId = projectId;
 		this.name = name;
 		this.path = path;
 		this.description = description;
 		this.repositoryUrl = repositoryUrl;
 		this.defaultBranch = defaultBranch;
+		this.deliveryMode = deliveryMode == null ? DeliveryMode.LOCAL_ONLY : deliveryMode;
 		this.status = status == null ? ProjectStatus.ACTIVE : status;
 		this.createdAt = createdAt == null ? Instant.now() : createdAt;
 		this.updatedAt = updatedAt == null ? this.createdAt : updatedAt;
+	}
+
+	public synchronized void updateDeliveryMode(DeliveryMode deliveryMode) {
+		if (deliveryMode == null) throw new IllegalArgumentException("Delivery mode is required");
+		this.deliveryMode = deliveryMode;
+		this.updatedAt = Instant.now();
 	}
 
 	public synchronized void markActive() {
@@ -74,6 +89,10 @@ public class Project {
 
 	public String getDefaultBranch() {
 		return defaultBranch;
+	}
+
+	public DeliveryMode getDeliveryMode() {
+		return deliveryMode;
 	}
 
 	public ProjectStatus getStatus() {

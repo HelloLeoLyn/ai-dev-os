@@ -22,12 +22,17 @@ import com.aidevos.orchestrator.pr.PullRequestStatus;
 import com.aidevos.orchestrator.qualitygate.QualityGateDecision;
 import com.aidevos.orchestrator.qualitygate.QualityGateResult;
 import com.aidevos.orchestrator.qualitygate.QualityGateService;
+import com.aidevos.orchestrator.project.DeliveryMode;
+import com.aidevos.orchestrator.project.Project;
+import com.aidevos.orchestrator.project.ProjectService;
 import com.aidevos.orchestrator.remote.RemoteBranchRecord;
 import com.aidevos.orchestrator.remote.RemoteGitService;
 import com.aidevos.orchestrator.remote.RemotePushApproval;
 import com.aidevos.orchestrator.remote.RemotePushApprovalService;
 import com.aidevos.orchestrator.remote.RemotePushApprovalStatus;
 import com.aidevos.orchestrator.remote.RemoteStatus;
+import com.aidevos.orchestrator.taskcenter.TaskCenterService;
+import com.aidevos.orchestrator.taskcenter.TaskRecord;
 import com.aidevos.orchestrator.validation.ValidationRun;
 import com.aidevos.orchestrator.validation.ValidationService;
 import com.aidevos.orchestrator.validation.ValidationStatus;
@@ -68,6 +73,8 @@ public class DeliveryPipelineService {
 	private final PullRequestService pullRequestService;
 	private final CiService ciService;
 	private final AuditService auditService;
+	private final TaskCenterService taskCenterService;
+	private final ProjectService projectService;
 	private volatile com.aidevos.orchestrator.recovery.RecoveryCoordinator recoveryCoordinator;
 
 	public DeliveryPipelineService(DeliveryPipelineRepository repository,
@@ -75,7 +82,9 @@ public class DeliveryPipelineService {
 			QualityGateService qualityGateService, CommitService commitService,
 			RemoteGitService remoteGitService, RemotePushApprovalService approvalService,
 			PullRequestService pullRequestService, CiService ciService,
-			AuditService auditService) {
+			AuditService auditService,
+			@org.springframework.context.annotation.Lazy TaskCenterService taskCenterService,
+			ProjectService projectService) {
 		this.repository = repository;
 		this.changeService = changeService;
 		this.validationService = validationService;
@@ -86,6 +95,10 @@ public class DeliveryPipelineService {
 		this.pullRequestService = pullRequestService;
 		this.ciService = ciService;
 		this.auditService = auditService;
+		this.taskCenterService = java.util.Objects.requireNonNull(taskCenterService,
+			"taskCenterService is required");
+		this.projectService = java.util.Objects.requireNonNull(projectService,
+			"projectService is required");
 	}
 
 	@org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -284,6 +297,9 @@ public class DeliveryPipelineService {
 		if (pipeline.getStatus() == DeliveryStatus.COMPLETE
 				|| pipeline.getStatus() == DeliveryStatus.FAILED) {
 			return pipeline.getCurrentStage();
+		}
+		if (completeLocalOnlyAfterSuccessfulCommit(pipeline)) {
+			return DeliveryStage.DELIVERY_COMPLETE;
 		}
 		if (notBlank(pipeline.getCiRunId())) {
 			CiRunRecord run = ciService.get(pipeline.getCiRunId()).orElse(null);
@@ -500,23 +516,13 @@ public class DeliveryPipelineService {
 				if (existing != null) {
 					pipeline.bindCommit(existing.getCommitId());
 					stageSucceeded(pipeline, DeliveryStage.COMMITTING, existing.getCommitId());
-					RemotePushApproval approval = ensureApproval(existing);
-					if (approval != null) {
-						pipeline.bindApproval(approval.getApprovalId());
-					}
-					pipeline.advanceTo(DeliveryStage.WAITING_REMOTE_PUSH_APPROVAL);
-					return true;
+					return afterCommit(pipeline);
 				}
 				try {
 					CommitRecord commit = commitService.commit(pipeline.getChangeSetId());
 					pipeline.bindCommit(commit.getCommitId());
 					stageSucceeded(pipeline, DeliveryStage.COMMITTING, commit.getCommitId());
-					RemotePushApproval approval = ensureApproval(commit);
-					if (approval != null) {
-						pipeline.bindApproval(approval.getApprovalId());
-					}
-					pipeline.advanceTo(DeliveryStage.WAITING_REMOTE_PUSH_APPROVAL);
-					return true;
+					return afterCommit(pipeline);
 				}
 				catch (RuntimeException exception) {
 					fail(pipeline, classify(exception), "Commit failed: " + message(exception));
@@ -524,6 +530,16 @@ public class DeliveryPipelineService {
 				}
 			}
 			case WAITING_REMOTE_PUSH_APPROVAL -> {
+				if (!notBlank(pipeline.getRemotePushApprovalId())) {
+					if (!remoteGitService.hasValidPushBinding(pipeline.getCommitId(), DEFAULT_REMOTE)) {
+						stageWaiting(pipeline, DeliveryStage.WAITING_REMOTE_PUSH_APPROVAL,
+							"REMOTE_CONFIGURATION_REQUIRED: configure remote origin");
+						return false;
+					}
+					RemotePushApproval created = ensureApproval(commitService
+						.getCommit(pipeline.getCommitId()).orElseThrow());
+					pipeline.bindApproval(created.getApprovalId());
+				}
 				RemotePushApproval approval = approvalService.get(pipeline.getRemotePushApprovalId());
 				if (approval == null) {
 					fail(pipeline, DeliveryFailureClass.FATAL,
@@ -643,6 +659,49 @@ public class DeliveryPipelineService {
 		}
 	}
 
+	private boolean afterCommit(DeliveryPipeline pipeline) {
+		if (deliveryMode(pipeline.getTaskId()) == DeliveryMode.LOCAL_ONLY) {
+			pipeline.markSkipped(DeliveryStage.PUSHING, DeliveryStage.CREATING_PR,
+				DeliveryStage.CI_CHECKING);
+			complete(pipeline);
+			return true;
+		}
+		pipeline.advanceTo(DeliveryStage.WAITING_REMOTE_PUSH_APPROVAL);
+		return true;
+	}
+
+	private DeliveryMode deliveryMode(String taskId) {
+		TaskRecord task = taskCenterService.getTask(taskId)
+			.orElseThrow(() -> new IllegalStateException("Task not found: " + taskId));
+		String projectId = task.getProjectId();
+		if (projectId == null || projectId.isBlank()) {
+			throw new IllegalStateException("Task projectId is missing: " + taskId);
+		}
+		Project project = projectService.getProject(projectId)
+			.orElseThrow(() -> new IllegalStateException("Project not found: " + projectId));
+		DeliveryMode mode = project.getDeliveryMode();
+		if (mode == null) {
+			throw new IllegalStateException("Project deliveryMode is missing: " + projectId);
+		}
+		return mode;
+	}
+
+	private boolean completeLocalOnlyAfterSuccessfulCommit(DeliveryPipeline pipeline) {
+		if (!notBlank(pipeline.getCommitId()) || notBlank(pipeline.getRemoteBranchId())
+				|| notBlank(pipeline.getPullRequestId()) || notBlank(pipeline.getCiRunId())) {
+			return false;
+		}
+		CommitRecord commit = commitService.getCommit(pipeline.getCommitId()).orElse(null);
+		if (commit == null || commit.getStatus() != CommitStatus.SUCCESS
+				|| deliveryMode(pipeline.getTaskId()) != DeliveryMode.LOCAL_ONLY) {
+			return false;
+		}
+		pipeline.markSkipped(DeliveryStage.PUSHING, DeliveryStage.CREATING_PR,
+			DeliveryStage.CI_CHECKING);
+		repository.save(pipeline);
+		return true;
+	}
+
 	private RemotePushApproval ensureApproval(CommitRecord commit) {
 		List<RemotePushApproval> existing = approvalService.getByTask(commit.getTaskId());
 		for (RemotePushApproval approval : existing) {
@@ -718,7 +777,10 @@ public class DeliveryPipelineService {
 			DeliveryStage.DELIVERY_COMPLETE.name(), DeliveryStatus.RUNNING.name(),
 			DeliveryStatus.COMPLETE.name(), "Delivery pipeline completed", Map.of(
 				"commitId", pipeline.getCommitId(), "pullRequestId", pipeline.getPullRequestId(),
-				"ciRunId", pipeline.getCiRunId()));
+					"ciRunId", pipeline.getCiRunId()));
+		// TaskRecord state remains owned by TaskCenterService. Reading through the
+		// authority refreshes the persisted task projection after Pipeline COMPLETE.
+		taskCenterService.getTask(pipeline.getTaskId());
 	}
 
 	private void waiting(DeliveryPipeline pipeline) {
@@ -765,7 +827,7 @@ public class DeliveryPipelineService {
 	}
 
 	private void stageWaiting(DeliveryPipeline pipeline, DeliveryStage stage, String reason) {
-		pipeline.markWaitingApproval();
+		pipeline.markWaitingApproval(reason);
 		auditService.deliveryEvent(EventType.DELIVERY_WAITING_APPROVAL, pipeline.getTaskId(),
 			stage.name(), DeliveryStatus.RUNNING.name(), DeliveryStatus.WAITING_APPROVAL.name(),
 			reason, Map.of("stage", stage.name(), "reason", reason));

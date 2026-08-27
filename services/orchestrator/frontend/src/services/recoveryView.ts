@@ -70,8 +70,11 @@ export type TimelineStatus =
  */
 export function timelineStatus(stage: Stage, projection: RecoveryProjection | null): TimelineStatus {
   if (!projection) {
-    return 'NOT_STARTED'
+	return 'NOT_STARTED'
   }
+	if (projection.recoveryPoint.skippedStages?.includes(stage)) {
+		return 'SKIPPED'
+	}
   // 1. 真实完成事实优先：completedStages 只含真实发生/成功的实体
   if (projection.recoveryPoint.completedStages.includes(stage)) {
     return 'COMPLETED'

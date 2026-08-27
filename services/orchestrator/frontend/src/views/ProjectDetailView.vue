@@ -11,6 +11,7 @@ import {
   getProjectMetrics,
   getProjectTasks,
   getProjectWorkspaces,
+  updateProject,
 } from '../api/projects'
 import BaseCard from '../components/BaseCard.vue'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -27,6 +28,7 @@ import TechnicalId from '../components/TechnicalId.vue'
 const route = useRoute()
 const taskNotifications = useTaskNotifications()
 const project = ref<Project | null>(null)
+const savingDeliveryMode = ref(false)
 const workspaces = ref<Workspace[]>([])
 const tasks = ref<TaskRecord[]>([])
 const metrics = ref<AgentMetrics[]>([])
@@ -71,6 +73,21 @@ async function loadProject(): Promise<void> {
     errorMessage.value = error instanceof Error ? error.message : '无法加载项目详情。'
   } finally {
     loading.value = false
+  }
+}
+
+async function saveDeliveryMode(): Promise<void> {
+  if (!project.value) return
+  savingDeliveryMode.value = true
+  try {
+    project.value = await updateProject(project.value.projectId, {
+      deliveryMode: project.value.deliveryMode,
+    })
+    ElMessage.success('交付模式已更新。')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '交付模式更新失败。')
+  } finally {
+    savingDeliveryMode.value = false
   }
 }
 
@@ -158,6 +175,13 @@ onMounted(loadProject)
           <div><dt>仓库地址</dt><dd>{{ project.repositoryUrl || '—' }}</dd></div>
           <div><dt>默认分支</dt><dd>{{ project.defaultBranch || '—' }}</dd></div>
           <div><dt>状态</dt><dd>{{ project.status }}</dd></div>
+			<div><dt>交付模式</dt><dd class="delivery-mode-editor">
+				<el-select v-model="project.deliveryMode" size="small">
+					<el-option label="仅本地" value="LOCAL_ONLY" />
+					<el-option label="要求远程交付" value="REMOTE_REQUIRED" />
+				</el-select>
+				<el-button size="small" :loading="savingDeliveryMode" @click="saveDeliveryMode">保存</el-button>
+			</dd></div>
         </dl>
       </BaseCard>
 

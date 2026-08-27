@@ -20,7 +20,6 @@ import com.aidevos.orchestrator.workspace.WorkspaceService;
 import com.aidevos.orchestrator.workspace.git.GitCommandExecutor;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspace;
-import com.aidevos.orchestrator.remote.RemoteGitService;
 import org.springframework.stereotype.Service;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
@@ -40,7 +39,6 @@ public class CommitService {
 	private final AuditService auditService;
 	private volatile QualityGateService qualityGateService;
 	private volatile ExecutionWorkspaceService executionWorkspaceService;
-	private volatile RemoteGitService remoteGitService;
 
 	public CommitService(CommitRepository repository, ChangeService changeService,
 			WorkspaceService workspaceService, GitCommandExecutor gitCommandExecutor,
@@ -53,7 +51,6 @@ public class CommitService {
 	}
 	@Autowired(required=false) @Lazy public void setQualityGateService(QualityGateService service){this.qualityGateService=service;}
 	@Autowired(required=false) public void setExecutionWorkspaceService(ExecutionWorkspaceService service){this.executionWorkspaceService=service;}
-	@Autowired(required=false) @Lazy public void setRemoteGitService(RemoteGitService service){this.remoteGitService=service;}
 
 	/**
 	 * Commits the workspace changes behind an APPROVED change set and records
@@ -122,10 +119,6 @@ public class CommitService {
 					Map.of());
 			}
 			throw exception;
-		}
-		if (remoteGitService != null && RemoteGitService.isRegisteredRemote("origin",
-				gitCommandExecutor.listRemotes(workspace.getPath()))) {
-			remoteGitService.requestApproval(record.getCommitId(), "origin");
 		}
 		return record;
 	}

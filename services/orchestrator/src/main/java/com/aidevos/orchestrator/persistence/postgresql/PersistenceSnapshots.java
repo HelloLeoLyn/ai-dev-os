@@ -103,19 +103,20 @@ final class PersistenceSnapshots {
 		String qualityGateId, String commitId, String remotePushApprovalId,
 		String remoteBranchId, String pullRequestId, String ciRunId,
 		com.aidevos.orchestrator.delivery.DeliveryFailureClass failureClass,
-		String failureReason, Instant createdAt, Instant updatedAt, Instant completedAt) {
+		String failureReason, java.util.Set<com.aidevos.orchestrator.delivery.DeliveryStage> skippedStages,
+		Instant createdAt, Instant updatedAt, Instant completedAt) {
 		static DeliveryPipeline of(com.aidevos.orchestrator.delivery.DeliveryPipeline v) {
 			return new DeliveryPipeline(v.getTaskId(), v.getChangeSetId(), v.getExecutionWorkspaceId(),
 				v.getCurrentStage(), v.getStatus(), v.getValidationRunId(), v.getQualityGateId(),
 				v.getCommitId(), v.getRemotePushApprovalId(), v.getRemoteBranchId(),
 				v.getPullRequestId(), v.getCiRunId(), v.getFailureClass(), v.getFailureReason(),
-				v.getCreatedAt(), v.getUpdatedAt(), v.getCompletedAt());
+				v.getSkippedStages(), v.getCreatedAt(), v.getUpdatedAt(), v.getCompletedAt());
 		}
 		com.aidevos.orchestrator.delivery.DeliveryPipeline value() {
 			return com.aidevos.orchestrator.delivery.DeliveryPipeline.restore(taskId, changeSetId,
 				executionWorkspaceId, currentStage, status, validationRunId, qualityGateId,
 				commitId, remotePushApprovalId, remoteBranchId, pullRequestId, ciRunId,
-				failureClass, failureReason, createdAt, updatedAt, completedAt);
+				failureClass, failureReason, skippedStages, createdAt, updatedAt, completedAt);
 		}
 	}
 

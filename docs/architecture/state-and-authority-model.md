@@ -12,6 +12,7 @@
 | ExecutionRecord | `ExecutionEngine` | execute / executeDeterministic / executeToolStep（main 仅 3 个 save 点） | AI_STEP / deterministic / TOOL_STEP |
 | ExecutionWorkspace | `ExecutionWorkspaceService` | prepare / markCompleted / markFailed | READY / COMPLETED / FAILED |
 | 审批（Plan/HUMAN_GATE/Tool/QualityGate/Recovery） | `PlanApprovalService` + 各领域服务（共用 `human.HumanApproval` 存储） | approve / reject | PENDING / APPROVED / REJECTED |
+| Project.deliveryMode | `ProjectService` | createProject / updateProject | 唯一取值：LOCAL_ONLY / REMOTE_REQUIRED；默认 LOCAL_ONLY（V32 migration 回填），禁止按 git origin 自动推断；REMOTE_REQUIRED 仅允许用户显式选择 |
 | ChangeSet | `ChangeService` | create / startReview / approve / reject | 见 review-promote-delivery-flow.md |
 | DeliveryPipeline | `DeliveryPipelineService` | advance（poll） | COMPLETE / FAILED / RUNNING |
 | ExecutionWorkspacePromotion | `ExecutionWorkspacePromotionService` | promote | ensureSameRepository + baseRevision diff 守护 |
@@ -40,8 +41,9 @@
    PostgresDocumentStore，upsert 幂等，无需专用表）；真实 JDBC 读写、重启持久化已
    targeted 验证（PostgresRepositoryIntegrationTest.humanApprovalCrudThroughDocumentStore），
    运行实例（in-memory profile）未验证。状态：IMPLEMENTED_NOT_RUNTIME_VERIFIED。
-3. **DeliveryPipeline 自动推进 → Task SUCCESS** 未做真实运行时验收。状态：
-   IMPLEMENTED_NOT_RUNTIME_VERIFIED。
+3. **LOCAL_ONLY DeliveryPipeline reconcile → Task SUCCESS** 已通过 PostgreSQL 真实运行时
+   验收（task-c7a7c090-bef8-4399-9ef9-79b437280664）：复用既有 SUCCESS Commit，
+   Pipeline COMPLETE，远程阶段 SKIPPED 且无远程实体创建。状态：VERIFIED_RUNTIME。
 4. **Workflow Timeline 状态组合**：PLAN_APPROVAL 投影 Authority = PlanApprovalRequest
    （按 TaskRecord.approvalId 读取；CONSUMED→COMPLETED / PENDING→WAITING / APPROVED→
    APPROVED / REJECTED→FAILED；PlanRun 仅作一致性证据，审批缺失+PlanRun 存在→

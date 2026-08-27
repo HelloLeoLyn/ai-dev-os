@@ -14,5 +14,10 @@ public record RecoveryPoint(
 		Stage stage,
 		Stage resumeFrom,
 		List<Stage> completedStages,
-		List<Stage> willRerunStages) {
+		List<Stage> willRerunStages,
+		List<Stage> skippedStages) {
+	public RecoveryPoint(Stage stage, Stage resumeFrom, List<Stage> completedStages,
+			List<Stage> willRerunStages) {
+		this(stage, resumeFrom, completedStages, willRerunStages, List.of());
+	}
 }

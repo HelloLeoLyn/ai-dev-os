@@ -11,9 +11,11 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import com.aidevos.orchestrator.project.UpdateProjectRequest;
 
 /**
  * Project management API: create/list projects and switch the current project
@@ -43,6 +45,13 @@ public class ProjectController {
 	@GetMapping("/{id}")
 	public ResponseEntity<Project> get(@PathVariable String id) {
 		return ResponseEntity.ok(projectService.getProject(id)
+			.orElseThrow(() -> new ResourceNotFoundException("Project", id)));
+	}
+
+	@PutMapping("/{id}")
+	public ResponseEntity<Project> update(@PathVariable String id,
+			@RequestBody UpdateProjectRequest request) {
+		return ResponseEntity.ok(projectService.updateProject(id, request)
 			.orElseThrow(() -> new ResourceNotFoundException("Project", id)));
 	}
 

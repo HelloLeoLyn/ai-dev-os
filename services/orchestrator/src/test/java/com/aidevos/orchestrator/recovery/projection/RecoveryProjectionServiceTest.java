@@ -453,12 +453,41 @@ class RecoveryProjectionServiceTest {
 			"具体 RETRY_PUSH 存在时 generic RESUME 必须隐藏");
 		// §十：resumeFrom=REMOTE_PUSH；completedStages=[CHANGE, VALIDATION, QUALITY_GATE, COMMIT]
 		assertEquals(Stage.REMOTE_PUSH, projection.recoveryPoint().resumeFrom());
-		assertEquals(List.of(Stage.CHANGE, Stage.VALIDATION, Stage.QUALITY_GATE, Stage.COMMIT),
+		assertEquals(List.of(Stage.PLANNING, Stage.PLAN_APPROVAL, Stage.PROMOTION, Stage.CHANGE,
+			Stage.VALIDATION, Stage.QUALITY_GATE, Stage.COMMIT),
 			projection.recoveryPoint().completedStages(),
 			"已持久化成功的实体必须标记为 preserved/reused");
 		assertEquals(List.of(Stage.REMOTE_PUSH, Stage.PULL_REQUEST, Stage.CI),
 			projection.recoveryPoint().willRerunStages(),
 			"willRerunStages 表达失败点起的延续链，不重跑已成功阶段");
+	}
+
+	/** DELIVERY-STAGE-BOUNDARY-V1：LOCAL_ONLY COMPLETE → 远程阶段投影 SKIPPED，Commit 保持 COMPLETED。 */
+	@Test
+	void localOnlyCompletedPipelineProjectsSkippedRemoteStages() {
+		TaskRecord task = task(TaskStatus.SUCCESS);
+		DeliveryPipeline pipeline = pipeline();
+		pipeline.bindChangeSet("change-1");
+		pipeline.bindCommit("commit-1");
+		pipeline.markSkipped(DeliveryStage.PUSHING, DeliveryStage.CREATING_PR,
+			DeliveryStage.CI_CHECKING);
+		pipeline.markComplete();
+		stubTask(task);
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(pipeline);
+		when(commitService.getCommit("commit-1"))
+			.thenReturn(Optional.of(commit(CommitStatus.SUCCESS)));
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(null);
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertEquals(ProgressState.COMPLETED, projection.progressState());
+		assertTrue(projection.recoveryPoint().skippedStages().containsAll(
+			List.of(Stage.REMOTE_PUSH, Stage.PULL_REQUEST, Stage.CI)),
+			"LOCAL_ONLY 的远程阶段必须投影为 SKIPPED");
+		assertTrue(projection.recoveryPoint().completedStages().contains(Stage.COMMIT),
+			"CommitRecord SUCCESS 永远显示 Commit COMPLETED");
+		assertFalse(projection.recoveryPoint().completedStages().contains(Stage.REMOTE_PUSH),
+			"SKIPPED 不得伪装为 COMPLETED");
 	}
 
 	// ==================== FAILURE-DIAGNOSTICS-V1：blocker 携带错误码/恢复动作/时间 ====================
@@ -1112,7 +1141,7 @@ class RecoveryProjectionServiceTest {
 		assertEquals(Stage.COMPLETE, projection.currentStage());
 		assertNull(projection.blocker());
 		assertTrue(projection.allowedActions().isEmpty());
-		assertEquals(List.of(Stage.PLANNING, Stage.PLAN_APPROVAL, Stage.CHANGE,
+		assertEquals(List.of(Stage.PLANNING, Stage.PLAN_APPROVAL, Stage.PROMOTION, Stage.CHANGE,
 			Stage.VALIDATION, Stage.QUALITY_GATE, Stage.COMMIT, Stage.REMOTE_PUSH,
 			Stage.PULL_REQUEST, Stage.CI),
 			projection.recoveryPoint().completedStages());
@@ -1351,6 +1380,62 @@ class RecoveryProjectionServiceTest {
 		assertFalse(projection.progressState() == ProgressState.FAILED_RECOVERABLE
 			|| projection.progressState() == ProgressState.FAILED_TERMINAL);
 		assertTrue(projection.recoveryPoint().completedStages().contains(Stage.PROMOTION));
+	}
+
+	@Test
+	void committedChangeProjectsPromotionCompletedWhenWorkspaceProjectionDidNotAdvance() {
+		TaskRecord task = task(TaskStatus.CODING, "pr-1");
+		stubTask(task);
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(null);
+		stubPreDelivery(planRun(PlanRunStatus.SUCCESS),
+			executionDetail("SUCCESS", null, null),
+			workspace(ExecutionWorkspaceStatus.COMPLETED), review(true));
+		when(changeService.getChangesByTask(TASK_ID))
+			.thenReturn(List.of(change(ChangeStatus.COMMITTED)));
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertTrue(projection.recoveryPoint().completedStages().contains(Stage.PROMOTION));
+	}
+
+	@Test
+	void successfulCommitProjectsPromotionCompletedFromCommitFact() {
+		TaskRecord task = task(TaskStatus.CODING, "pr-1");
+		DeliveryPipeline pipeline = pipeline();
+		pipeline.bindChangeSet("change-1");
+		pipeline.bindCommit("commit-1");
+		stubTask(task);
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(pipeline);
+		stubPreDelivery(planRun(PlanRunStatus.SUCCESS),
+			executionDetail("SUCCESS", null, null),
+			workspace(ExecutionWorkspaceStatus.COMPLETED), review(true));
+		ChangeSet approved = change(ChangeStatus.APPROVED);
+		when(changeService.getChangesByTask(TASK_ID)).thenReturn(List.of(approved));
+		when(changeService.getChange("change-1")).thenReturn(Optional.of(approved));
+		when(commitService.getCommit("commit-1"))
+			.thenReturn(Optional.of(commit(CommitStatus.SUCCESS)));
+
+		RecoveryProjection projection = service.getProjection(TASK_ID);
+
+		assertTrue(projection.recoveryPoint().completedStages().contains(Stage.PROMOTION));
+	}
+
+	@Test
+	void unfinishedChangesDoNotProjectPromotionCompleted() {
+		TaskRecord task = task(TaskStatus.CODING, "pr-1");
+		stubTask(task);
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(null);
+		stubPreDelivery(planRun(PlanRunStatus.SUCCESS),
+			executionDetail("SUCCESS", null, null),
+			workspace(ExecutionWorkspaceStatus.COMPLETED), review(true));
+
+		for (ChangeStatus status : List.of(ChangeStatus.CREATED, ChangeStatus.REVIEWING,
+				ChangeStatus.APPROVED)) {
+			when(changeService.getChangesByTask(TASK_ID)).thenReturn(List.of(change(status)));
+			RecoveryProjection projection = service.getProjection(TASK_ID);
+			assertFalse(projection.recoveryPoint().completedStages().contains(Stage.PROMOTION),
+				status + " must not imply promotion completion");
+		}
 	}
 
 	// ==================== V1-D 新测试 11：具体 retry 存在时隐藏 generic RESUME ====================

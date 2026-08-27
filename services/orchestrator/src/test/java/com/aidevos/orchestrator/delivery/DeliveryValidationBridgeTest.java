@@ -174,12 +174,13 @@ class DeliveryValidationBridgeTest {
 		RemoteGitService remoteGitService = new RemoteGitService(
 			new com.aidevos.orchestrator.remote.InMemoryRemoteRepository(), commitService,
 			workspaceService, gitCommandExecutor, auditService, approvalService);
-		commitService.setRemoteGitService(remoteGitService);
 		pullRequestService = mock(PullRequestService.class);
 		ciService = mock(CiService.class);
 		pipelineService = new DeliveryPipelineService(pipelineRepository, changeService,
 			validationService, qualityGateService, commitService, remoteGitService,
-			approvalService, pullRequestService, ciService, auditService);
+			approvalService, pullRequestService, ciService, auditService,
+			mock(com.aidevos.orchestrator.taskcenter.TaskCenterService.class),
+			mock(com.aidevos.orchestrator.project.ProjectService.class));
 		approvalService.setDeliveryPipelineService(pipelineService);
 		changeService.setDeliveryPipelineService(pipelineService);
 

@@ -100,6 +100,7 @@ export interface RecoveryPoint {
   resumeFrom: Stage | null
   completedStages: Stage[]
   willRerunStages: Stage[]
+  skippedStages?: Stage[]
 }
 
 export interface RecoveryProjection {

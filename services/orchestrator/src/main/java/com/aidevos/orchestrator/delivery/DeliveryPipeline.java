@@ -1,6 +1,8 @@
 package com.aidevos.orchestrator.delivery;
 
 import java.time.Instant;
+import java.util.EnumSet;
+import java.util.Set;
 
 /**
  * Persisted aggregate for one task's delivery pipeline. It records which
@@ -28,6 +30,7 @@ public final class DeliveryPipeline {
 	private volatile Instant createdAt;
 	private volatile Instant updatedAt;
 	private volatile Instant completedAt;
+	private final Set<DeliveryStage> skippedStages = EnumSet.noneOf(DeliveryStage.class);
 
 	public DeliveryPipeline(String taskId, Instant createdAt) {
 		this.taskId = taskId;
@@ -71,6 +74,27 @@ public final class DeliveryPipeline {
 			status, validationRunId, qualityGateId, commitId, remotePushApprovalId,
 			remoteBranchId, pullRequestId, ciRunId, failureClass, failureReason, createdAt,
 			updatedAt, completedAt);
+	}
+
+	public static DeliveryPipeline restore(String taskId, String changeSetId,
+			String executionWorkspaceId, DeliveryStage currentStage, DeliveryStatus status,
+			String validationRunId, String qualityGateId, String commitId,
+			String remotePushApprovalId, String remoteBranchId, String pullRequestId,
+			String ciRunId, DeliveryFailureClass failureClass, String failureReason,
+			Set<DeliveryStage> skippedStages, Instant createdAt, Instant updatedAt,
+			Instant completedAt) {
+		DeliveryPipeline pipeline = restore(taskId, changeSetId, executionWorkspaceId,
+			currentStage, status, validationRunId, qualityGateId, commitId,
+			remotePushApprovalId, remoteBranchId, pullRequestId, ciRunId, failureClass,
+			failureReason, createdAt, updatedAt, completedAt);
+		if (skippedStages != null) pipeline.skippedStages.addAll(skippedStages);
+		return pipeline;
+	}
+
+	public synchronized void markSkipped(DeliveryStage... stages) {
+		requireNotTerminal();
+		if (stages != null) for (DeliveryStage stage : stages) if (stage != null) skippedStages.add(stage);
+		this.updatedAt = Instant.now();
 	}
 
 	public synchronized void bindChangeSet(String changeSetId) {
@@ -128,8 +152,13 @@ public final class DeliveryPipeline {
 
 	/** Stops at a human gate (quality gate approval, remote push approval). */
 	public synchronized void markWaitingApproval() {
+		markWaitingApproval("");
+	}
+
+	public synchronized void markWaitingApproval(String reason) {
 		requireNotTerminal();
 		this.status = DeliveryStatus.WAITING_APPROVAL;
+		this.failureReason = reason == null ? "" : reason;
 		this.updatedAt = Instant.now();
 	}
 
@@ -156,6 +185,7 @@ public final class DeliveryPipeline {
 			throw new IllegalStateException("Only a WAITING_APPROVAL delivery pipeline can resume");
 		}
 		this.status = DeliveryStatus.RUNNING;
+		this.failureReason = "";
 		this.updatedAt = Instant.now();
 	}
 
@@ -267,5 +297,9 @@ public final class DeliveryPipeline {
 
 	public Instant getCompletedAt() {
 		return completedAt;
+	}
+
+	public synchronized Set<DeliveryStage> getSkippedStages() {
+		return Set.copyOf(skippedStages);
 	}
 }

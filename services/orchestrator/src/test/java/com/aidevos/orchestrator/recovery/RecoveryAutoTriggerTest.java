@@ -286,11 +286,11 @@ class RecoveryAutoTriggerTest {
 		RemoteGitService remoteGitService = new RemoteGitService(
 			new com.aidevos.orchestrator.remote.InMemoryRemoteRepository(), commitService,
 			workspaceService, gitCommandExecutor, auditService, approvalService);
-		commitService.setRemoteGitService(remoteGitService);
 		DeliveryPipelineService pipelineService = new DeliveryPipelineService(
 			pipelineRepository, changeService, lastValidationService, qualityGateService,
 			commitService, remoteGitService, approvalService, mock(PullRequestService.class),
-			mock(CiService.class), auditService);
+			mock(CiService.class), auditService, mock(TaskCenterService.class),
+			mock(com.aidevos.orchestrator.project.ProjectService.class));
 		approvalService.setDeliveryPipelineService(pipelineService);
 		changeService.setDeliveryPipelineService(pipelineService);
 		return pipelineService;

@@ -90,7 +90,6 @@ class CommitRemoteHandoffTest {
 			approvalRepository, auditService);
 		remoteGitService = new RemoteGitService(new InMemoryRemoteRepository(), commitService,
 			workspaceService, gitCommandExecutor, auditService, approvalService);
-		commitService.setRemoteGitService(remoteGitService);
 
 		Workspace workspace = new Workspace("workspace-1", "project-a", "/tmp/repo", "main",
 			WorkspaceStatus.READY, NOW, NOW);

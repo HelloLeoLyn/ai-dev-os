@@ -118,7 +118,8 @@ class DeliveryResumeEndpointTest {
 		pipelineService = new DeliveryPipelineService(pipelineRepository, changeService,
 			validationService, qualityGateService, commitService, remoteGitService,
 			approvalService, mock(PullRequestService.class), mock(CiService.class),
-			auditService);
+			auditService, mock(com.aidevos.orchestrator.taskcenter.TaskCenterService.class),
+			mock(com.aidevos.orchestrator.project.ProjectService.class));
 		approvalService.setDeliveryPipelineService(pipelineService);
 		changeService.setDeliveryPipelineService(pipelineService);
 	}
@@ -283,7 +284,9 @@ class DeliveryResumeEndpointTest {
 		DeliveryPipelineService realPipeline = new DeliveryPipelineService(
 			pipelineRepository, changeService, realValidation, qualityGateService,
 			commitService, remoteGitService, approvalService, mock(PullRequestService.class),
-			mock(CiService.class), auditService);
+			mock(CiService.class), auditService,
+			mock(com.aidevos.orchestrator.taskcenter.TaskCenterService.class),
+			mock(com.aidevos.orchestrator.project.ProjectService.class));
 		approvalService.setDeliveryPipelineService(realPipeline);
 
 		DeliveryPipeline resumed = realPipeline.resumeFromFailure(TASK_ID);

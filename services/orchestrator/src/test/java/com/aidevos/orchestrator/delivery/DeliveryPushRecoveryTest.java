@@ -91,11 +91,12 @@ class DeliveryPushRecoveryTest {
 		remoteRepository = new com.aidevos.orchestrator.remote.InMemoryRemoteRepository();
 		remoteGitService = new RemoteGitService(remoteRepository, commitService,
 			workspaceService, gitCommandExecutor, auditService, approvalService);
-		commitService.setRemoteGitService(remoteGitService);
 		pipelineService = new DeliveryPipelineService(pipelineRepository, changeService,
 			mock(ValidationService.class), mock(QualityGateService.class), commitService,
 			remoteGitService, approvalService, mock(PullRequestService.class),
-			mock(CiService.class), auditService);
+			mock(CiService.class), auditService,
+			mock(com.aidevos.orchestrator.taskcenter.TaskCenterService.class),
+			mock(com.aidevos.orchestrator.project.ProjectService.class));
 		approvalService.setDeliveryPipelineService(pipelineService);
 	}
 

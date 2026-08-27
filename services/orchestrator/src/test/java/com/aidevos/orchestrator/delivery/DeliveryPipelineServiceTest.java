@@ -2,6 +2,7 @@ package com.aidevos.orchestrator.delivery;
 
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
 
 import com.aidevos.orchestrator.audit.AuditService;
 import com.aidevos.orchestrator.audit.EventQuery;
@@ -38,6 +39,15 @@ import com.aidevos.orchestrator.workspace.WorkspaceStatus;
 import com.aidevos.orchestrator.workspace.git.GitCommandExecutor;
 import com.aidevos.orchestrator.workspace.git.GitDiff;
 import com.aidevos.orchestrator.workspace.git.GitStatus;
+import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspace;
+import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService;
+import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceStatus;
+import com.aidevos.orchestrator.project.DeliveryMode;
+import com.aidevos.orchestrator.project.Project;
+import com.aidevos.orchestrator.project.ProjectService;
+import com.aidevos.orchestrator.project.ProjectStatus;
+import com.aidevos.orchestrator.taskcenter.TaskCenterService;
+import com.aidevos.orchestrator.taskcenter.TaskRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -83,6 +93,9 @@ class DeliveryPipelineServiceTest {
 	private PullRequestService pullRequestService;
 	private CiService ciService;
 	private DeliveryPipelineService pipelineService;
+	private ExecutionWorkspaceService executionWorkspaceService;
+	private ProjectService projectService;
+	private TaskCenterService taskCenterService;
 
 	@BeforeEach
 	void setUp() {
@@ -105,10 +118,22 @@ class DeliveryPipelineServiceTest {
 		approvalService = new RemotePushApprovalService(approvalRepository, auditService);
 		remoteGitService = new RemoteGitService(new InMemoryRemoteRepository(), commitService,
 			workspaceService, gitCommandExecutor, auditService, approvalService);
-		commitService.setRemoteGitService(remoteGitService);
+		taskCenterService = mock(TaskCenterService.class);
+		when(taskCenterService.getTask("task-1")).thenReturn(Optional.of(
+			new TaskRecord("task-1", "Task 1", "", "project-a")));
+		projectService = mock(ProjectService.class);
+		when(projectService.getProject("project-a")).thenReturn(Optional.of(new Project("project-a",
+			"Project A", "/tmp/repo", "", ProjectStatus.ACTIVE, NOW, NOW, null, null,
+			DeliveryMode.REMOTE_REQUIRED)));
 		pipelineService = new DeliveryPipelineService(pipelineRepository, changeService,
 			validationService, qualityGateService, commitService, remoteGitService,
-			approvalService, pullRequestService, ciService, auditService);
+			approvalService, pullRequestService, ciService, auditService, taskCenterService,
+			projectService);
+		executionWorkspaceService = mock(ExecutionWorkspaceService.class);
+		when(executionWorkspaceService.findByTaskId("task-1")).thenReturn(new ExecutionWorkspace(
+			"workspace-1", "task-1", "project-a", "workspace-1", "/tmp/repo", "/tmp/repo",
+			"WORKTREE", TASK_BRANCH, ExecutionWorkspaceStatus.READY, "base", NOW, NOW));
+		pipelineService.setExecutionWorkspaceService(executionWorkspaceService);
 		approvalService.setDeliveryPipelineService(pipelineService);
 		// V1-FLOW-CONFORMANCE：Change APPROVED → 自动创建/推进 pipeline
 		changeService.setDeliveryPipelineService(pipelineService);
@@ -178,6 +203,110 @@ class DeliveryPipelineServiceTest {
 		verify(gitCommandExecutor, never()).commit(anyString(), anyString());
 		assertTrue(events().stream().anyMatch(event -> event.type()
 			== EventType.DELIVERY_WAITING_APPROVAL));
+	}
+
+	/** DELIVERY-STAGE-BOUNDARY-V1：LOCAL_ONLY → commit 成功后远程阶段全部 SKIPPED、立即 COMPLETE。 */
+	@Test
+	void localOnlyDeliverySkipsRemoteStagesAndCompletesWithoutRemoteEntities() {
+		when(projectService.getProject("project-a")).thenReturn(Optional.of(new Project("project-a",
+			"Project A", "/tmp/repo", "", ProjectStatus.ACTIVE, NOW, NOW, null, null,
+			DeliveryMode.LOCAL_ONLY)));
+		ChangeSet change = approvedChange();
+		ValidationRun run = successRun(change.getChangeId());
+		QualityGateResult gate = passGate(change.getChangeId(), run.getValidationRunId());
+		when(validationService.startDelivery(change.getChangeId())).thenReturn(run);
+		when(validationService.get(run.getValidationRunId())).thenReturn(run);
+		when(qualityGateService.evaluate(run.getValidationRunId())).thenReturn(gate);
+		when(qualityGateService.get(gate.getGateResultId())).thenReturn(gate);
+		when(gitCommandExecutor.commit("/tmp/repo", commitMessage(change.getChangeId())))
+			.thenReturn("abc123def");
+
+		DeliveryPipeline pipeline = pipelineService.advance("task-1");
+
+		assertEquals(DeliveryStatus.COMPLETE, pipeline.getStatus());
+		assertEquals(DeliveryStage.DELIVERY_COMPLETE, pipeline.getCurrentStage());
+		assertTrue(pipeline.getSkippedStages().containsAll(Set.of(DeliveryStage.PUSHING,
+			DeliveryStage.CREATING_PR, DeliveryStage.CI_CHECKING)),
+			"LOCAL_ONLY 必须显式 SKIPPED 远程阶段");
+		assertTrue(pipeline.getRemotePushApprovalId().isBlank(), "LOCAL_ONLY 不得创建远程审批");
+		assertTrue(pipeline.getRemoteBranchId().isBlank());
+		assertTrue(pipeline.getPullRequestId().isBlank());
+		assertTrue(pipeline.getCiRunId().isBlank());
+		assertTrue(approvalRepository.getAll().isEmpty(), "LOCAL_ONLY 不得创建远程审批");
+		verify(gitCommandExecutor, never()).push(anyString(), anyString(), anyString());
+		verify(pullRequestService, never()).createPullRequest(anyString(), any());
+		verify(ciService, never()).check(anyString(), anyString());
+		assertTrue(events().stream().anyMatch(event -> event.type()
+			== EventType.DELIVERY_COMPLETED && "task-1".equals(event.taskId())));
+	}
+
+	@Test
+	void localOnlyReconcileCompletesPersistedRemotePendingWithoutRepeatingCommit() {
+		when(projectService.getProject("project-a")).thenReturn(Optional.of(new Project("project-a",
+			"Project A", "/tmp/repo", "", ProjectStatus.ACTIVE, NOW, NOW, null, null,
+			DeliveryMode.LOCAL_ONLY)));
+		CommitRecord commit = new CommitRecord("commit-existing", "change-1", "task-1",
+			"workspace-1", TASK_BRANCH, "existing commit", NOW);
+		commit.markCommitting();
+		commit.markSuccess("abc123def");
+		commitRepository.save(commit);
+		DeliveryPipeline pending = DeliveryPipeline.restore("task-1", "change-1",
+			"workspace-1", DeliveryStage.WAITING_REMOTE_PUSH_APPROVAL,
+			DeliveryStatus.WAITING_APPROVAL, "validation-1", "gate-1",
+			commit.getCommitId(), "", "", "", "", null, "", NOW, NOW, null);
+		pipelineRepository.save(pending);
+
+		DeliveryPipeline completed = pipelineService.advance("task-1");
+
+		assertEquals(DeliveryStatus.COMPLETE, completed.getStatus());
+		assertEquals(DeliveryStage.DELIVERY_COMPLETE, completed.getCurrentStage());
+		assertEquals(commit.getCommitId(), completed.getCommitId());
+		assertTrue(completed.getSkippedStages().containsAll(Set.of(DeliveryStage.PUSHING,
+			DeliveryStage.CREATING_PR, DeliveryStage.CI_CHECKING)));
+		assertTrue(approvalRepository.getAll().isEmpty());
+		verify(gitCommandExecutor, never()).commit(anyString(), anyString());
+		verify(gitCommandExecutor, never()).push(anyString(), anyString(), anyString());
+		verify(pullRequestService, never()).createPullRequest(anyString(), any());
+		verify(ciService, never()).check(anyString(), anyString());
+		verify(taskCenterService, org.mockito.Mockito.atLeastOnce()).getTask("task-1");
+		verify(projectService, org.mockito.Mockito.atLeastOnce()).getProject("project-a");
+	}
+
+	/** DELIVERY-STAGE-BOUNDARY-V1：REMOTE_REQUIRED 且 remote 无效 → REMOTE_CONFIGURATION_REQUIRED；修复后继续不重复 Commit。 */
+	@Test
+	void remoteRequiredWithoutValidRemoteStopsForConfigAndResumesWithoutRecommit() {
+		ChangeSet change = approvedChange();
+		ValidationRun run = successRun(change.getChangeId());
+		QualityGateResult gate = passGate(change.getChangeId(), run.getValidationRunId());
+		when(validationService.startDelivery(change.getChangeId())).thenReturn(run);
+		when(validationService.get(run.getValidationRunId())).thenReturn(run);
+		when(qualityGateService.evaluate(run.getValidationRunId())).thenReturn(gate);
+		when(qualityGateService.get(gate.getGateResultId())).thenReturn(gate);
+		when(gitCommandExecutor.commit("/tmp/repo", commitMessage(change.getChangeId())))
+			.thenReturn("abc123def");
+		when(gitCommandExecutor.listRemotes("/tmp/repo")).thenReturn("");
+
+		DeliveryPipeline pipeline = pipelineService.advance("task-1");
+
+		assertEquals(DeliveryStatus.WAITING_APPROVAL, pipeline.getStatus());
+		assertEquals(DeliveryStage.WAITING_REMOTE_PUSH_APPROVAL, pipeline.getCurrentStage());
+		assertTrue(pipeline.getFailureReason().contains("REMOTE_CONFIGURATION_REQUIRED"),
+			"remote 无效必须投影为配置缺失");
+		assertTrue(pipeline.getRemotePushApprovalId().isBlank(), "remote 无效时不得创建审批");
+		assertNotNull(pipeline.getCommitId(), "commit 已完成且不得回滚");
+		verify(gitCommandExecutor, never()).push(anyString(), anyString(), anyString());
+
+		// 修复 remote 配置后继续：不重复 Commit，直接创建审批等待人工批准
+		when(gitCommandExecutor.listRemotes("/tmp/repo")).thenReturn(ORIGIN);
+		when(gitCommandExecutor.push("/tmp/repo", "origin", TASK_BRANCH)).thenReturn(true);
+
+		DeliveryPipeline resumed = pipelineService.advance("task-1");
+
+		verify(gitCommandExecutor, times(1)).commit(anyString(), anyString());
+		assertEquals(pipeline.getCommitId(), resumed.getCommitId(), "不得重复 Commit");
+		assertNotNull(resumed.getRemotePushApprovalId(), "remote 修复后必须创建远程审批");
+		assertEquals(DeliveryStatus.WAITING_APPROVAL, resumed.getStatus());
+		assertEquals(DeliveryStage.WAITING_REMOTE_PUSH_APPROVAL, resumed.getCurrentStage());
 	}
 
 	@Test
@@ -368,7 +497,7 @@ class DeliveryPipelineServiceTest {
 		DeliveryPipelineService restarted = new DeliveryPipelineService(pipelineRepository,
 			changeService, validationService, qualityGateService, commitService, remoteGitService,
 			approvalService, pullRequestService, ciService,
-			new AuditService(auditRepository));
+			new AuditService(auditRepository), taskCenterService, projectService);
 		DeliveryPipeline pipeline = restarted.advance("task-1");
 
 		assertEquals(DeliveryStatus.COMPLETE, pipeline.getStatus());

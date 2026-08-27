@@ -65,6 +65,15 @@ public class RemoteGitService {
 	@Autowired(required=false) public void setExecutionWorkspaceService(ExecutionWorkspaceService service){this.executionWorkspaces=service;}
 	@Autowired(required=false) @Lazy public void setFeedbackService(PrFeedbackService service){this.feedbackService=service;}
 	public boolean requiresRemotePushApproval(){return pushApprovals != null;}
+
+	public boolean hasValidPushBinding(String commitId, String remote) {
+		CommitRecord commit = commitService.getCommit(commitId).orElse(null);
+		if (commit == null || commit.getStatus() != CommitStatus.SUCCESS) return false;
+		String remoteName = remote == null || remote.isBlank() ? DEFAULT_REMOTE : remote;
+		Workspace workspace = resolveWorkspace(commit);
+		return taskBranch(commit.getTaskId()).equals(commit.getBranch())
+			&& isRegisteredRemote(remoteName, gitCommandExecutor.listRemotes(workspace.getPath()));
+	}
 	@Autowired(required=false) @Lazy public void setQualityGateService(QualityGateService service){this.qualityGateService=service;}
 
 	/**

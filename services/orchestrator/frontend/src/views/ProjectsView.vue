@@ -28,6 +28,7 @@ const form = reactive({
   name: '',
   path: '',
   description: '',
+  deliveryMode: 'LOCAL_ONLY' as const,
 })
 
 async function handleCreate(): Promise<void> {
@@ -41,6 +42,7 @@ async function handleCreate(): Promise<void> {
       name: form.name.trim(),
       path: form.path.trim(),
       description: form.description.trim() || undefined,
+      deliveryMode: form.deliveryMode,
     })
     form.name = ''
     form.path = ''
@@ -113,6 +115,14 @@ async function handleArchive(project: Project): Promise<void> {
               <el-input v-model="form.name" placeholder="例如 AI Dev OS" />
             </el-form-item>
           </el-col>
+			<el-col :xs="24" :sm="8">
+				<el-form-item label="交付模式" required>
+					<el-select v-model="form.deliveryMode" style="width: 100%">
+						<el-option label="仅本地（默认）" value="LOCAL_ONLY" />
+						<el-option label="要求远程交付" value="REMOTE_REQUIRED" />
+					</el-select>
+				</el-form-item>
+			</el-col>
           <el-col :xs="24" :sm="8">
             <el-form-item label="路径" required>
               <el-input v-model="form.path" placeholder="例如 /workspace/ai-dev-os" />
