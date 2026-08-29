@@ -1,6 +1,5 @@
 package com.aidevos.orchestrator.modelrouter;
 
-import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -13,7 +12,8 @@ import java.util.Map;
  * untouched. Unknown task types fall back to GENERAL, and a disabled or missing
  * provider falls back to the first enabled provider.
  */
-@Service
+/** @deprecated Runtime model selection is owned by ExecutionRouteResolver. */
+@Deprecated
 public class ModelRouterService {
 
 	private final Map<String, ModelProvider> providersById = new LinkedHashMap<>();

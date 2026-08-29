@@ -1,4 +1,6 @@
 package com.aidevos.orchestrator.validationplan;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
+import com.aidevos.orchestrator.modelregistry.ModelExecutionContext;
 
 /**
  * AI Provider Chat 调用边界（OpenAI 兼容 chat/completions）。
@@ -29,5 +31,13 @@ public interface AiProviderClient {
 	default String chatCompletion(RequestContext requestContext, String baseUrl, String apiKey,
 			String model, String systemPrompt, String userPrompt) {
 		return chatCompletion(baseUrl, apiKey, model, systemPrompt, userPrompt);
+	}
+	default String chatCompletion(RequestContext requestContext, NetworkExecutionContext networkContext, String baseUrl, String apiKey, String model, String systemPrompt, String userPrompt) { throw new IllegalStateException("NETWORK_EXECUTION_CONTEXT_REQUIRED"); }
+	default String chatCompletion(RequestContext requestContext, NetworkExecutionContext networkContext,
+			ModelExecutionContext modelContext, String apiKey, String systemPrompt,
+			String userPrompt) {
+		if (modelContext == null) throw new IllegalStateException("MODEL_EXECUTION_CONTEXT_REQUIRED");
+		return chatCompletion(requestContext, modelContext.baseUrl(), apiKey,
+			modelContext.modelId(), systemPrompt, userPrompt);
 	}
 }

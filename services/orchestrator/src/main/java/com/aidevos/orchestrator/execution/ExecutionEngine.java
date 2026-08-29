@@ -18,6 +18,8 @@ import com.aidevos.orchestrator.job.JobLease;
 import com.aidevos.orchestrator.model.AgentDefinition;
 import com.aidevos.orchestrator.model.ExecutionRecord;
 import com.aidevos.orchestrator.model.TaskDefinition;
+import com.aidevos.orchestrator.executionroute.ExecutionRouteResolver;
+import com.aidevos.orchestrator.modelregistry.ModelExecutionContext;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -40,8 +42,10 @@ public class ExecutionEngine {
 	private final ExecutionAttemptRepository attemptRepository;
 	private final DeterministicOperationExecutor deterministicExecutor;
 	private final ExecutionWorkspaceService executionWorkspaceService;
+	private final ExecutionRouteResolver routeResolver;
 	private volatile ToolExecutionService toolExecutionService;
 	private volatile com.aidevos.orchestrator.recovery.RecoveryCoordinator recoveryCoordinator;
+	private volatile ExecutionRouteResolver routeResolverOverride;
 
 	public ExecutionEngine(AgentResolver agentResolver, ExecutionRecordManager executionRecordManager) {
 		this(agentResolver, executionRecordManager, AuditService.noop(), new InMemoryExecutionAttemptRepository(), null, null);
@@ -73,12 +77,20 @@ public class ExecutionEngine {
 	public ExecutionEngine(AgentResolver agentResolver, ExecutionRecordManager executionRecordManager,
 			AuditService auditService, ExecutionAttemptRepository attemptRepository,
 			DeterministicOperationExecutor deterministicExecutor, ExecutionWorkspaceService executionWorkspaceService) {
+		this(agentResolver, executionRecordManager, auditService, attemptRepository, deterministicExecutor, executionWorkspaceService, null);
+	}
+
+	public ExecutionEngine(AgentResolver agentResolver, ExecutionRecordManager executionRecordManager,
+			AuditService auditService, ExecutionAttemptRepository attemptRepository,
+			DeterministicOperationExecutor deterministicExecutor, ExecutionWorkspaceService executionWorkspaceService,
+			ExecutionRouteResolver routeResolver) {
 		this.agentResolver = agentResolver;
 		this.executionRecordManager = executionRecordManager;
 		this.auditService = auditService;
 		this.attemptRepository = attemptRepository;
 		this.deterministicExecutor = deterministicExecutor;
 		this.executionWorkspaceService = executionWorkspaceService;
+		this.routeResolver = routeResolver;
 	}
 
 	@org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -91,6 +103,9 @@ public class ExecutionEngine {
 	public void setToolExecutionService(ToolExecutionService service) {
 		this.toolExecutionService = service;
 	}
+
+	@Autowired(required = false)
+	public void setExecutionRouteResolver(ExecutionRouteResolver resolver) { this.routeResolverOverride = resolver; }
 
 	public ExecutionResult execute(TaskDefinition taskDefinition) {
 		return execute(taskDefinition, null, null);
@@ -112,6 +127,7 @@ public class ExecutionEngine {
 			jobId, taskMetadataString(taskDefinition, "approvalId"), attempt.getId(), null,
 			taskDefinition.getAgentName(), null, null, "STARTING", "attempt created", null);
 		if (taskDefinition.getOperation() != null) {
+			attemptRepository.save(attempt);
 			return executeDeterministic(taskDefinition, jobId, executionId, startedAt, attempt);
 		}
 		ExecutionResult result;
@@ -122,6 +138,16 @@ public class ExecutionEngine {
 				throw new DeterministicStepRoutingException(executionType);
 			}
 			ResolvedAgent resolvedAgent = agentResolver.resolve(taskDefinition);
+			Map<String,Object> routeSnapshot = Map.of();
+			if (resolvedAgent.definition().isRequiresExecutionRoute()) {
+				ExecutionRouteResolver resolver = routeResolver != null ? routeResolver : routeResolverOverride;
+				if (resolver == null) throw new IllegalStateException("EXECUTION_ROUTE_RESOLVER_REQUIRED");
+				routeSnapshot = resolver.resolve(taskDefinition);
+				if (routeSnapshot == null || routeSnapshot.isEmpty()) throw new IllegalStateException("EXECUTION_ROUTE_SNAPSHOT_REQUIRED");
+				Object routeAgent = routeSnapshot.get("agentId");
+				resolvedAgent = agentResolver.resolveById(routeAgent == null ? null : String.valueOf(routeAgent), taskDefinition);
+				if (!resolvedAgent.definition().getName().equals(String.valueOf(routeAgent))) throw new IllegalStateException("EXECUTION_ROUTE_AGENT_MISMATCH");
+			}
 			agentName = resolvedAgent.definition().getName();
 			auditService.agentEvent(EventType.AGENT_SELECTED, taskDefinition, executionId, jobId,
 				agentName, "SELECTED");
@@ -131,7 +157,13 @@ public class ExecutionEngine {
 				taskMetadataString(taskDefinition, "planRunId"), taskMetadataString(taskDefinition, "stepRunId"),
 				jobId, taskMetadataString(taskDefinition, "approvalId"), attempt.getId(), executionId,
 				agentName, executorName, null, null, "agent resolved", null);
-			context = createContext(taskDefinition, resolvedAgent.definition(), jobId, executionId);
+				context = createContext(taskDefinition, resolvedAgent.definition(), jobId, executionId);
+			if (resolvedAgent.definition().isRequiresExecutionRoute()) {
+				context.setRouteSnapshot(routeSnapshot);
+				context.setModelExecutionContext(ModelExecutionContext.fromSnapshot(routeSnapshot));
+				attempt.freezeRouteSnapshot(context.getRouteSnapshot());
+			}
+			attemptRepository.save(attempt);
 			prepareWorkspace(taskDefinition, context);
 			auditService.agentEvent(EventType.AGENT_EXECUTION_STARTED, taskDefinition,
 				context.getExecutionId(), jobId, agentName, "RUNNING");
@@ -377,9 +409,7 @@ public class ExecutionEngine {
 		if (lease != null) {
 			attempt.applyLease(lease);
 		}
-		attemptRepository.save(attempt);
 		attempt.markRunning(startedAt);
-		attemptRepository.save(attempt);
 		return attempt;
 	}
 
@@ -557,6 +587,7 @@ public class ExecutionEngine {
 		record.setResolvedModelId(metadataString(result, "resolvedModelId"));
 		record.setModelProvider(metadataString(result, "modelProvider"));
 		record.setModelExecutor(metadataString(result, "modelExecutor"));
+		record.setRouteSnapshot(context == null ? null : context.getRouteSnapshot());
 		record.setErrorCode(metadataString(result, "errorCode"));
 		record.setErrorMessage(metadataString(result, "errorMessage"));
 		record.setStartedAt(startedAt);

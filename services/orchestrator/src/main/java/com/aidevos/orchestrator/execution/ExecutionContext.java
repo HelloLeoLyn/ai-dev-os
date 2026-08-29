@@ -3,6 +3,8 @@ package com.aidevos.orchestrator.execution;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import com.aidevos.orchestrator.modelregistry.ModelExecutionContext;
+
 public class ExecutionContext {
 
 	private String executionId;
@@ -18,6 +20,8 @@ public class ExecutionContext {
 	private String executionBranch;
 	private Map<String, Object> metadata = new LinkedHashMap<>();
 	private Map<String, Object> parameters = new LinkedHashMap<>();
+	private Map<String, Object> routeSnapshot = new LinkedHashMap<>();
+	private ModelExecutionContext modelExecutionContext;
 
 	public ExecutionContext() {
 	}
@@ -121,4 +125,8 @@ public class ExecutionContext {
 	public void setParameters(Map<String, Object> parameters) {
 		this.parameters = parameters;
 	}
+	public Map<String,Object> getRouteSnapshot(){return routeSnapshot;}
+	public void setRouteSnapshot(Map<String,Object> value){routeSnapshot=value==null?new LinkedHashMap<>():new LinkedHashMap<>(value);}
+	public ModelExecutionContext getModelExecutionContext(){return modelExecutionContext;}
+	public void setModelExecutionContext(ModelExecutionContext value){modelExecutionContext=value;}
 }

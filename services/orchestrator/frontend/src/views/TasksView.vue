@@ -9,6 +9,7 @@ import TaskTable from '../components/TaskTable.vue'
 import TaskFilterBar from '../components/TaskFilterBar.vue'
 import AsyncState from '../components/AsyncState.vue'
 import { getTaskApproval } from '../composables/useTaskContext'
+import { getRecoveryProjection, type ProgressState } from '../api/recovery'
 import { useTaskNotifications } from '../composables/useTaskNotifications'
 import { duplicateTaskDraft, rememberTaskCreateMetadata, taskCreateMetadata } from '../services/taskDuplicate'
 import type { CreateTaskRequest, TaskRecord } from '../types/task'
@@ -25,14 +26,16 @@ const createVisible = ref(false), duplicateNotice = ref<string | null>(null)
 const models = ref<ModelDefinition[]>([])
 const modelOptions = computed(() => models.value.filter(model => model.enabled))
 const approvalStatuses = ref<Record<string, PlanApprovalStatus | null>>({})
+const effectiveStatuses = ref<Record<string, ProgressState>>({})
 const filters = reactive({ taskId: '', status: '', projectId: '', executionMode: '' })
 const form = reactive<CreateTaskRequest>({ name: '', description: '', goal: '', plannerName: 'hermes', projectId: '', workspaceId: '', executionMode: 'READ_ONLY', requestedModelId: '' })
 const plannerOptions = ['hermes', 'fake']
-const statuses = computed(() => [...new Set(tasks.value.map(task => task.status))])
+const taskStatus = (task: TaskRecord): string => effectiveStatuses.value[task.taskId] || task.status
+const statuses = computed(() => [...new Set(tasks.value.map(taskStatus))])
 const filteredTasks = computed(() => {
   const query = filters.taskId.trim().toLowerCase()
   return tasks.value.filter(task => (!query || task.taskId.toLowerCase().includes(query))
-    && (!filters.status || task.status === filters.status)
+    && (!filters.status || taskStatus(task) === filters.status)
     && (!filters.projectId || task.projectId === filters.projectId)
     && (!filters.executionMode || task.executionMode === filters.executionMode))
 })
@@ -41,7 +44,13 @@ async function loadTasks(): Promise<void> {
   loading.value = true; errorMessage.value = null
   try {
     tasks.value = await getTasks()
-    tasks.value.filter(task => !['SUCCESS', 'COMPLETED', 'FAILED', 'REJECTED'].includes(task.status)).forEach(task => notifications.track(task))
+    const projections = await Promise.all(tasks.value.map(async task => {
+      if (!task.planRunId) return [task.taskId, null] as const
+      try { return [task.taskId, (await getRecoveryProjection(task.taskId)).progressState] as const }
+      catch { return [task.taskId, null] as const }
+    }))
+    effectiveStatuses.value = Object.fromEntries(projections.filter((entry): entry is readonly [string, ProgressState] => entry[1] !== null))
+    tasks.value.filter(task => !['SUCCESS', 'COMPLETED', 'FAILED', 'REJECTED', 'FAILED_TERMINAL'].includes(taskStatus(task))).forEach(task => notifications.track(task))
     const approvals = await Promise.all(tasks.value.map(async task => {
       try { return [task.taskId, task.approvalId ? (await getTaskApproval(task))?.status ?? null : null] as const }
       catch { return [task.taskId, null] as const }
@@ -102,7 +111,7 @@ onMounted(async () => {
 <template><section class="page-stack">
   <header class="page-header"><div><p class="page-eyebrow">Task Center</p><h1>Tasks</h1><p class="page-description">Search and inspect Tasks, then continue in a dedicated Task Workspace.</p></div><div class="header-actions"><el-button :loading="loading" @click="loadTasks">Refresh</el-button><el-button type="primary" @click="createVisible = true">Create Task</el-button></div></header>
   <TaskFilterBar v-model:taskId="filters.taskId" v-model:status="filters.status" v-model:projectId="filters.projectId" v-model:mode="filters.executionMode" :projects="projects" :statuses="statuses" />
-  <AsyncState :loading="loading && !tasks.length" :error="errorMessage" :empty="!loading && !filteredTasks.length" empty-text="没有符合条件的 Task" @retry="loadTasks"><el-card shadow="never"><TaskTable :tasks="filteredTasks" :loading="loading" :approval-statuses="approvalStatuses" @select="selectTask" /></el-card></AsyncState>
+  <AsyncState :loading="loading && !tasks.length" :error="errorMessage" :empty="!loading && !filteredTasks.length" empty-text="没有符合条件的 Task" @retry="loadTasks"><el-card shadow="never"><TaskTable :tasks="filteredTasks" :loading="loading" :approval-statuses="approvalStatuses" :effective-statuses="effectiveStatuses" @select="selectTask" /></el-card></AsyncState>
   <el-dialog v-model="createVisible" title="Create Task" width="min(760px, 94vw)" destroy-on-close @closed="submitError = null">
     <el-form label-position="top" @submit.prevent="handleCreate"><el-row :gutter="16"><el-col :xs="24" :sm="12"><el-form-item label="任务名称" required><el-input v-model="form.name" /></el-form-item></el-col><el-col :xs="24" :sm="12"><el-form-item label="Planner"><el-select v-model="form.plannerName" style="width:100%"><el-option v-for="planner in plannerOptions" :key="planner" :label="planner" :value="planner" /></el-select></el-form-item></el-col><el-col :xs="24" :sm="12"><el-form-item label="Model"><el-select v-model="form.requestedModelId" style="width:100%" placeholder="Auto"><el-option label="Auto（Agent 默认模型）" value="" /><el-option v-for="model in modelOptions" :key="model.modelId" :label="model.displayName || model.modelId" :value="model.modelId" /></el-select></el-form-item></el-col></el-row><el-row :gutter="16"><el-col :xs="24" :sm="8"><el-form-item label="Project" required><el-select v-model="form.projectId" style="width:100%"><el-option v-for="item in projects" :key="item.projectId" :label="item.name" :value="item.projectId" /></el-select></el-form-item></el-col><el-col :xs="24" :sm="8"><el-form-item label="Workspace" required><el-select v-model="form.workspaceId" :loading="loadingWorkspaces" :disabled="!form.projectId" style="width:100%"><el-option v-for="item in workspaces" :key="item.workspaceId" :label="`${item.path} (${item.branch || 'unknown'})`" :value="item.workspaceId" /></el-select></el-form-item></el-col><el-col :xs="24" :sm="8"><el-form-item label="Execution Mode" required><el-select v-model="form.executionMode" style="width:100%"><el-option label="READ_ONLY" value="READ_ONLY" /><el-option label="READ_WRITE" value="READ_WRITE" /></el-select></el-form-item></el-col></el-row><el-form-item label="Description"><el-input v-model="form.description" /></el-form-item><el-form-item label="Goal" required><el-input v-model="form.goal" type="textarea" :rows="3" /></el-form-item><p v-if="duplicateNotice" class="notice">{{ duplicateNotice }}</p><p v-if="submitError" class="error">{{ submitError }}</p></el-form>
     <template #footer><el-button @click="createVisible = false">Cancel</el-button><el-button type="primary" :loading="submitting" :disabled="!form.projectId || !form.workspaceId" @click="handleCreate">创建并规划</el-button></template>

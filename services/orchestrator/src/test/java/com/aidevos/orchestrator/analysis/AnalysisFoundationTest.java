@@ -60,6 +60,13 @@ class AnalysisFoundationTest {
 		assertThrows(IllegalArgumentException.class, () -> validator.parseFinalAnswer(
 			payload("EXECUTION_RECORD", "execution-1")));
 	}
+	@Test void unknownTopLevelTypeFieldIsRejectedDuringFinalAnswerParsing() {
+		String valid = payload("SOURCE_FILE", "src/HelloController.java");
+		String wrapped = valid.replaceFirst("\\{", "{\\\"type\\\":\\\"object\\\", ");
+		IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+			() -> validator.parseFinalAnswer(wrapped));
+		assertEquals("analysis fields do not match Analysis Schema", error.getMessage());
+	}
 	@Test void artifactAndSourceFileEvidenceAreAcceptedDuringFinalAnswerParsing() {
 		assertNotNull(validator.parseFinalAnswer(payload("ARTIFACT", "codex-events.jsonl")));
 		assertNotNull(validator.parseFinalAnswer(payload("SOURCE_FILE", "src/HelloController.java")));

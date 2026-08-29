@@ -21,9 +21,10 @@ import com.aidevos.orchestrator.executor.command.CommandResult;
 import com.aidevos.orchestrator.executor.git.GitInspector;
 import com.aidevos.orchestrator.executor.git.GitSnapshot;
 import com.aidevos.orchestrator.executor.git.UntrackedArtifactCollector;
-import com.aidevos.orchestrator.modelregistry.ModelResolutionException;
 import com.aidevos.orchestrator.modelregistry.ModelResolver;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
 import com.aidevos.orchestrator.modelregistry.ResolvedModel;
+import com.aidevos.orchestrator.modelregistry.ModelExecutionContext;
 import com.aidevos.orchestrator.plan.approval.PlanApprovalRequest;
 import com.aidevos.orchestrator.plan.approval.PlanApprovalService;
 import org.springframework.stereotype.Component;
@@ -150,6 +151,8 @@ public class CodexExecutor implements AgentExecutor {
 		options.setCommand(commandBuilder.build(context, workspace.path(), sandbox, handoff));
 		options.setWorkingDirectory(workspace.path());
 		options.setTimeout(codexProperties.getTimeout());
+		options.setNetworkContext(NetworkExecutionContext.fromSnapshot(context.getRouteSnapshot()));
+		options.setRuntimeNetworkEnabled(true);
 		injectCredential(options, resolved);
 		CommandResult commandResult = commandExecutor.execute(options);
 		GitSnapshot after = gitInspector.capture(workspace.path());
@@ -163,21 +166,12 @@ public class CodexExecutor implements AgentExecutor {
 	}
 
 	private ResolvedModel resolveModel(ExecutionContext context) {
-		if (modelResolver == null) {
-			throw new IllegalStateException(
-				"Model resolver is not configured; model resolution must fail closed before the CLI runs");
+		ModelExecutionContext frozen = context.getModelExecutionContext();
+		if (frozen == null) throw new IllegalStateException("MODEL_EXECUTION_CONTEXT_REQUIRED");
+		ResolvedModel resolved = frozen.asResolvedModel();
+		if (!"codex".equals(resolved.executorType())) {
+			throw new IllegalStateException("EXECUTION_ROUTE_MODEL_EXECUTOR_MISMATCH");
 		}
-		String requestedModelId = parameterString(context, "requestedModelId");
-		String agentDefaultModelId = parameterString(context, "agentDefaultModelId");
-		ResolvedModel resolved;
-		try {
-			resolved = modelResolver.resolve(requestedModelId, agentDefaultModelId);
-		}
-		catch (ModelResolutionException exception) {
-			throw new ModelResolutionException(exception.code(),
-				"Model resolution failed: " + exception.getMessage());
-		}
-		modelResolver.requireExecutor(resolved, "codex");
 		java.util.LinkedHashMap<String, Object> parameters =
 			new java.util.LinkedHashMap<>(context.getParameters());
 		parameters.put("model", resolved.resolvedModelId());

@@ -1,7 +1,9 @@
 package com.aidevos.orchestrator.persistence.postgresql;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Connection;
@@ -9,6 +11,11 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import com.aidevos.orchestrator.execution.ExecutionAttempt;
 import com.aidevos.orchestrator.execution.ExecutionAttemptRecovery;
@@ -31,10 +38,11 @@ class PostgresExecutionAttemptRepositoryTest {
 	static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:17-alpine");
 
 	private PostgresExecutionAttemptRepository repository;
+	private PGSimpleDataSource dataSource;
 
 	@BeforeEach
 	void setUp() {
-		PGSimpleDataSource dataSource = new PGSimpleDataSource();
+		dataSource = new PGSimpleDataSource();
 		dataSource.setUrl(POSTGRES.getJdbcUrl());
 		dataSource.setUser(POSTGRES.getUsername());
 		dataSource.setPassword(POSTGRES.getPassword());
@@ -47,6 +55,107 @@ class PostgresExecutionAttemptRepositoryTest {
 			throw new IllegalStateException(exception);
 		}
 		repository = new PostgresExecutionAttemptRepository(dataSource);
+	}
+
+	@Test
+	void unfrozenAttemptIsStoredAsSqlNull() throws Exception {
+		repository.save(new ExecutionAttempt("attempt-null", "job-null", 1));
+
+		try (Connection connection = dataSource.getConnection();
+				var statement = connection.prepareStatement(
+					"SELECT route_snapshot IS NULL FROM execution_attempts WHERE id=?")) {
+			statement.setString(1, "attempt-null");
+			try (var result = statement.executeQuery()) {
+				assertTrue(result.next());
+				assertTrue(result.getBoolean(1));
+			}
+		}
+	}
+
+	@Test
+	void nullAndLegacyEmptyJsonAllowFirstFreeze() throws Exception {
+		ExecutionAttempt fromNull = new ExecutionAttempt("attempt-null", "job-null", 1);
+		repository.save(fromNull);
+		fromNull.freezeRouteSnapshot(snapshot("model-null"));
+		repository.save(fromNull);
+
+		ExecutionAttempt fromEmpty = new ExecutionAttempt("attempt-empty", "job-empty", 1);
+		repository.save(fromEmpty);
+		try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+			statement.executeUpdate("UPDATE execution_attempts SET route_snapshot='{}'::jsonb "
+				+ "WHERE id='attempt-empty'");
+		}
+		fromEmpty.freezeRouteSnapshot(snapshot("model-empty"));
+		repository.save(fromEmpty);
+
+		assertEquals("model-null", repository.get("attempt-null").getRouteSnapshot().get("modelId"));
+		assertEquals("model-empty", repository.get("attempt-empty").getRouteSnapshot().get("modelId"));
+	}
+
+	@Test
+	void completeSnapshotRoundTripsAndSameValueIsIdempotent() {
+		Map<String, Object> snapshot = snapshot("deepseek-v4-flash");
+		ExecutionAttempt attempt = new ExecutionAttempt("attempt-roundtrip", "job-roundtrip", 1);
+		attempt.freezeRouteSnapshot(snapshot);
+		repository.save(attempt);
+		repository.save(attempt);
+
+		assertEquals(snapshot, repository.get("attempt-roundtrip").getRouteSnapshot());
+	}
+
+	@Test
+	void differentNonEmptySnapshotConflicts() {
+		ExecutionAttempt first = new ExecutionAttempt("attempt-conflict", "job-conflict", 1);
+		first.freezeRouteSnapshot(snapshot("model-a"));
+		repository.save(first);
+		ExecutionAttempt second = new ExecutionAttempt("attempt-conflict", "job-conflict", 1);
+		second.freezeRouteSnapshot(snapshot("model-b"));
+
+		IllegalStateException failure = assertThrows(IllegalStateException.class,
+			() -> repository.save(second));
+		assertEquals("EXECUTION_ROUTE_SNAPSHOT_CONFLICT", failure.getMessage());
+		assertEquals("model-a", repository.get("attempt-conflict").getRouteSnapshot().get("modelId"));
+	}
+
+	@Test
+	void concurrentFirstFreezeAllowsExactlyOneValue() throws Exception {
+		repository.save(new ExecutionAttempt("attempt-race", "job-race", 1));
+		ExecutionAttempt first = new ExecutionAttempt("attempt-race", "job-race", 1);
+		first.freezeRouteSnapshot(snapshot("model-a"));
+		ExecutionAttempt second = new ExecutionAttempt("attempt-race", "job-race", 1);
+		second.freezeRouteSnapshot(snapshot("model-b"));
+		CountDownLatch start = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Future<Boolean> firstResult = executor.submit(() -> saveAfter(start, first));
+			Future<Boolean> secondResult = executor.submit(() -> saveAfter(start, second));
+			start.countDown();
+			assertFalse(firstResult.get().equals(secondResult.get()));
+			assertTrue(List.of("model-a", "model-b").contains(repository.get("attempt-race")
+				.getRouteSnapshot().get("modelId")));
+		}
+		finally {
+			executor.shutdownNow();
+		}
+	}
+
+	private boolean saveAfter(CountDownLatch start, ExecutionAttempt attempt) throws Exception {
+		start.await();
+		try {
+			repository.save(attempt);
+			return true;
+		}
+		catch (IllegalStateException exception) {
+			assertEquals("EXECUTION_ROUTE_SNAPSHOT_CONFLICT", exception.getMessage());
+			return false;
+		}
+	}
+
+	private Map<String, Object> snapshot(String modelId) {
+		return Map.of("routeId", "analyst-route", "modelId", modelId,
+			"providerId", "deepseek", "baseUrl", "https://api.deepseek.com",
+			"credentialRef", "DEEPSEEK_API_KEY", "executorType", "codex",
+			"requestTimeout", 60, "routeVersion", 1);
 	}
 
 	@Test

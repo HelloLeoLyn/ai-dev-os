@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import com.aidevos.orchestrator.network.ProxyEnvironmentService;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
 
 @Component
 public class CommandExecutor {
@@ -86,8 +87,19 @@ public class CommandExecutor {
 		Process process = null;
 		try {
 			ProcessBuilder processBuilder = new ProcessBuilder(options.getCommand());
-			if (options.isRuntimeNetworkEnabled() && proxyEnvironmentService != null) {
-				proxyEnvironmentService.applyTo(processBuilder.environment());
+			if (options.isRuntimeNetworkEnabled()) {
+				NetworkExecutionContext context=options.getNetworkContext();
+				if(context==null) throw new IllegalStateException("NETWORK_EXECUTION_CONTEXT_REQUIRED");
+				com.aidevos.orchestrator.network.ProxyEnvironmentService.PROXY_KEYS.forEach(processBuilder.environment()::remove);
+				if(context.mode()==com.aidevos.orchestrator.network.ProxyMode.CUSTOM) {
+					String http=context.httpProxy(), https=context.httpsProxy(), socks=context.socks5Proxy();
+					if((http==null||http.isBlank())&&(https==null||https.isBlank())&&(socks==null||socks.isBlank())) throw new IllegalStateException("NETWORK_SNAPSHOT_PROXY_DETAILS_REQUIRED");
+					if(http!=null&&!http.isBlank()){processBuilder.environment().put("HTTP_PROXY",http);processBuilder.environment().put("http_proxy",http);}
+					if(https!=null&&!https.isBlank()){processBuilder.environment().put("HTTPS_PROXY",https);processBuilder.environment().put("https_proxy",https);}
+					if(socks!=null&&!socks.isBlank()){processBuilder.environment().put("ALL_PROXY",socks);processBuilder.environment().put("all_proxy",socks);}
+				}
+				processBuilder.environment().put("NO_PROXY",context.noProxy()==null?"localhost,127.0.0.1,::1":context.noProxy());
+				processBuilder.environment().put("no_proxy",processBuilder.environment().get("NO_PROXY"));
 			}
 			for (Map.Entry<String, String> entry : options.getEnvironment().entrySet()) {
 				if (entry.getValue() == null) processBuilder.environment().remove(entry.getKey());

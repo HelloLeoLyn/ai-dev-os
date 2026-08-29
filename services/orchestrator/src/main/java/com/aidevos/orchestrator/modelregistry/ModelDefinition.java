@@ -15,6 +15,12 @@ public class ModelDefinition {
 	private String executorType;
 	private boolean enabled = true;
 	private List<String> capabilities = new ArrayList<>();
+	private Double temperature;
+	private Integer outputLimit;
+	private Integer requestTimeoutSeconds;
+	private Integer maxRetries;
+	private String defaultNetworkProfileId;
+	private long version = 1;
 
 	public ModelDefinition() {
 	}
@@ -66,4 +72,10 @@ public class ModelDefinition {
 	public void setCapabilities(List<String> capabilities) {
 		this.capabilities = capabilities == null ? new ArrayList<>() : new ArrayList<>(capabilities);
 	}
+	public Double getTemperature(){return temperature;} public void setTemperature(Double v){temperature=v;}
+	public Integer getMaxTokens(){return outputLimit;} public void setMaxTokens(Integer v){outputLimit=v;}
+	public Integer getRequestTimeoutSeconds(){return requestTimeoutSeconds;} public void setRequestTimeoutSeconds(Integer v){requestTimeoutSeconds=v;}
+	public Integer getMaxRetries(){return maxRetries;} public void setMaxRetries(Integer v){maxRetries=v;}
+	public String getDefaultNetworkProfileId(){return defaultNetworkProfileId;} public void setDefaultNetworkProfileId(String v){defaultNetworkProfileId=v;}
+	public long getVersion(){return version;} public void setVersion(long v){version=v;}
 }

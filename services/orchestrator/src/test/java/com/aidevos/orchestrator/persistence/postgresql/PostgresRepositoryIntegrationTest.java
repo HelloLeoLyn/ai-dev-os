@@ -320,6 +320,10 @@ class PostgresRepositoryIntegrationTest {
 		record.setErrorMessage("You've hit your usage limit.");
 		record.setStartedAt(NOW);
 		record.setCompletedAt(NOW.plusSeconds(5));
+		record.setRouteSnapshot(Map.of(
+			"agentId", "coder",
+			"modelId", "deepseek-v4-flash",
+			"networkProfileId", "wsl-custom-proxy"));
 		ExecutionReport report = new ExecutionReport();
 		report.setTaskId("task-1");
 		report.setAgentName("CODEX");
@@ -347,6 +351,9 @@ class PostgresRepositoryIntegrationTest {
 		assertEquals("codex", loaded.getModelExecutor());
 		assertEquals("USAGE_LIMIT", loaded.getErrorCode());
 		assertEquals("You've hit your usage limit.", loaded.getErrorMessage());
+		assertEquals("coder", loaded.getRouteSnapshot().get("agentId"));
+		assertNull(loaded.getWorkspace());
+		assertNull(loaded.getExitCode());
 		assertEquals(1, repository.getAll().size());
 	}
 

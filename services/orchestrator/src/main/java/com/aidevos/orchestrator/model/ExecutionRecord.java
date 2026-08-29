@@ -5,6 +5,7 @@ import com.aidevos.orchestrator.execution.ExecutionArtifact;
 import java.util.ArrayList;
 import java.util.List;
 import java.time.Instant;
+import java.util.Map;
 
 public class ExecutionRecord {
 
@@ -43,6 +44,7 @@ public class ExecutionRecord {
 	private String validationProfile;
 	private Instant startedAt;
 	private Instant completedAt;
+	private Map<String,Object> routeSnapshot;
 
 	public ExecutionRecord() {
 	}
@@ -165,4 +167,6 @@ public class ExecutionRecord {
 	public void setStartedAt(Instant startedAt) { this.startedAt = startedAt; }
 	public Instant getCompletedAt() { return completedAt; }
 	public void setCompletedAt(Instant completedAt) { this.completedAt = completedAt; }
+	public Map<String,Object> getRouteSnapshot(){return routeSnapshot;}
+	public void setRouteSnapshot(Map<String,Object> value){routeSnapshot=value;}
 }

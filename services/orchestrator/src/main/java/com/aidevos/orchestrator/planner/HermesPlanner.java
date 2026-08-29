@@ -588,14 +588,39 @@ public class HermesPlanner implements Planner {
 		// READ-ONLY-ANALYST-AGENT-V1：project-analysis 与自然语言 READ_ONLY AI_STEP
 		// 共用同一 analyst selection（单一分配逻辑，不保留两套）。
 		AgentAssignment assignment = selectReadOnlyAnalyst(request.snapshot());
+		String filename = sourceFilename(request.goal());
+		PlanStep search = new PlanStep("search-source", "Find relevant source", request.goal(),
+			StepStatus.PLANNED, assignment, Map.of(), List.of(), "deterministic", "search",
+			Map.of("command", "find", "args", List.of("find", filename)),
+			List.of(new ExpectedArtifact("search-results", "search.results", "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
+			StepExecutionType.TOOL_STEP);
+		PlanStep read = new PlanStep("read-source", "Read relevant source", request.goal(),
+			StepStatus.PLANNED, assignment, Map.of(),
+			List.of(new ArtifactReference("search-source", "search-results", "search.results",
+				"sourcePath", true)), "deterministic", "fs",
+			Map.of("command", "read", "pathFromInput", "sourcePath"),
+			List.of(new ExpectedArtifact("source-context", "source.context", "text/plain", true, 1)),
+			RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false, null, false,
+			StepExecutionType.TOOL_STEP);
 		PlanStep step = new PlanStep("analyze-project", "Analyze project", request.goal(),
 			StepStatus.PLANNED, assignment,
-			Map.of("sandbox", "read-only"), List.of(), null, null, Map.of(),
+			Map.of("sandbox", "read-only"), List.of(
+				new ArtifactReference("search-source", "search-results", "search.results", "searchResults", true),
+				new ArtifactReference("read-source", "source-context", "source.context", "sourceContext", true)), null, null, Map.of(),
 			List.of(new ExpectedArtifact("analysis-result", "analysis-result.json", "application/json",
 				true, 1)), RetryPolicy.noRetry(), FailurePolicy.STOP_PLAN, false);
-		return new PlanDraft("plan-" + request.requestId(), 1, request.goal(), List.of(step),
-			List.of(), request.snapshot(), name(), request.model(), request.promptVersion(),
+		return new PlanDraft("plan-" + request.requestId(), 1, request.goal(), List.of(search, read, step),
+			List.of(new Dependency("search-source", "read-source", true),
+				new Dependency("search-source", "analyze-project", true),
+				new Dependency("read-source", "analyze-project", true)), request.snapshot(), name(), request.model(), request.promptVersion(),
 			request.metadata());
+	}
+
+	private String sourceFilename(String goal) {
+		java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
+			"([A-Za-z_$][\\w$]*\\.(?:java|kt|ts|tsx|js|jsx|vue|py|go|rs))").matcher(goal == null ? "" : goal);
+		return matcher.find() ? matcher.group(1) : "*.java";
 	}
 
 	/**

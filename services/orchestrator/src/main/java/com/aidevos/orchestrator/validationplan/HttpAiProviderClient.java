@@ -11,6 +11,8 @@ import java.util.HexFormat;
 import java.util.Map;
 
 import com.aidevos.orchestrator.network.NetworkAwareHttpClientFactory;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
+import com.aidevos.orchestrator.modelregistry.ModelExecutionContext;
 import com.aidevos.orchestrator.network.NetworkAwareHttpClientFactory.HttpClientObservation;
 import com.aidevos.orchestrator.validation.security.SecurityRedactor;
 import org.slf4j.Logger;
@@ -49,59 +51,55 @@ public class HttpAiProviderClient implements AiProviderClient {
 	@Override
 	public String chatCompletion(RequestContext context, String baseUrl, String apiKey,
 			String model, String systemPrompt, String userPrompt) {
-		URI target = null;
-		HttpClientObservation observation = null;
-		Integer status = null;
-		String providerRequestId = null;
+		throw new IllegalStateException("NETWORK_EXECUTION_CONTEXT_REQUIRED");
+	}
+	@Override public String chatCompletion(RequestContext context, NetworkExecutionContext networkContext, String baseUrl, String apiKey, String model, String systemPrompt, String userPrompt) {
+		if(networkContext==null) throw new IllegalStateException("NETWORK_EXECUTION_CONTEXT_REQUIRED");
+		return chatCompletionWithClient(context,networkContext,baseUrl,apiKey,model,systemPrompt,userPrompt);
+	}
+	@Override public String chatCompletion(RequestContext context, NetworkExecutionContext networkContext,
+			ModelExecutionContext modelContext, String apiKey, String systemPrompt, String userPrompt) {
+		if(networkContext==null) throw new IllegalStateException("NETWORK_EXECUTION_CONTEXT_REQUIRED");
+		if(modelContext==null) throw new IllegalStateException("MODEL_EXECUTION_CONTEXT_REQUIRED");
+		if(modelContext.requestTimeoutSeconds()==null||modelContext.requestTimeoutSeconds()<=0) {
+			throw new IllegalStateException("EXECUTION_ROUTE_MODEL_FIELD_REQUIRED:modelTimeout");
+		}
+		return chatCompletionWithClient(context,networkContext,modelContext.baseUrl(),apiKey,
+			modelContext.modelId(),systemPrompt,userPrompt,modelContext.temperature(),
+			modelContext.maxTokens(),Duration.ofSeconds(modelContext.requestTimeoutSeconds()));
+	}
+	private String chatCompletionWithClient(RequestContext context, NetworkExecutionContext nc, String baseUrl,String apiKey,String model,String systemPrompt,String userPrompt){
+		return chatCompletionWithClient(context,nc,baseUrl,apiKey,model,systemPrompt,userPrompt,0.0,null,TIMEOUT);
+	}
+	private String chatCompletionWithClient(RequestContext context, NetworkExecutionContext nc,
+			String baseUrl,String apiKey,String model,String systemPrompt,String userPrompt,
+			Double temperature,Integer maxTokens,Duration timeout){
+		if(baseUrl==null||baseUrl.isBlank()) throw new IllegalStateException("EXECUTION_ROUTE_MODEL_FIELD_REQUIRED:baseUrl");
+		URI target=URI.create(baseUrl.endsWith("/")?baseUrl+"chat/completions":baseUrl+"/chat/completions");
+		HttpClientObservation observation=null;
+		Integer status=null;
+		String providerRequestId=null;
 		try {
-			String url = baseUrl.endsWith("/") ? baseUrl + "chat/completions"
-				: baseUrl + "/chat/completions";
-			target = URI.create(url);
-			String body = mapper.writeValueAsString(Map.of(
-				"model", model,
-				"messages", java.util.List.of(
-					Map.of("role", "system", "content", systemPrompt),
-					Map.of("role", "user", "content", userPrompt)),
-				"temperature", 0,
-				"response_format", Map.of("type", "json_object")));
-			HttpRequest request = HttpRequest.newBuilder(target)
-				.timeout(TIMEOUT)
-				.header("Content-Type", "application/json")
-				.header("Authorization", "Bearer " + apiKey)
-				.POST(HttpRequest.BodyPublishers.ofString(body))
-				.build();
-			observation = httpClientFactory.observation(target, TIMEOUT);
-			log("STARTED", context, model, target, apiKey, observation, null, null, null);
-			HttpResponse<String> response = observation.client()
-				.send(request, HttpResponse.BodyHandlers.ofString());
-			status = response.statusCode();
-			providerRequestId = requestId(response);
-			if (response.statusCode() < 200 || response.statusCode() >= 300) {
-				throw providerFailure(response, providerRequestId);
-			}
-			Map<?, ?> json = mapper.readValue(response.body(), Map.class);
-			java.util.List<?> choices = (java.util.List<?>) json.get("choices");
-			if (choices == null || choices.isEmpty()) {
-				throw new IllegalStateException("AI provider returned no choices");
-			}
-			Map<?, ?> message = (Map<?, ?>) ((Map<?, ?>) choices.get(0)).get("message");
-			Object content = message == null ? null : message.get("content");
-			if (content == null) {
-				throw new IllegalStateException("AI provider returned empty content");
-			}
-			log("FINISHED", context, model, target, apiKey, observation, status,
-				providerRequestId, null);
+			Map<String,Object> payload=new java.util.LinkedHashMap<>();
+			payload.put("model",model);
+			payload.put("messages",java.util.List.of(Map.of("role","system","content",systemPrompt),Map.of("role","user","content",userPrompt)));
+			if(temperature!=null)payload.put("temperature",temperature);
+			if(maxTokens!=null)payload.put("max_tokens",maxTokens);
+			payload.put("response_format",Map.of("type","json_object"));
+			String body=mapper.writeValueAsString(payload);
+			HttpRequest req=HttpRequest.newBuilder(target).timeout(timeout).header("Content-Type","application/json").header("Authorization","Bearer "+apiKey).POST(HttpRequest.BodyPublishers.ofString(body)).build();
+			observation=httpClientFactory.observation(target,nc,timeout);
+			log("STARTED",context,model,target,apiKey,observation,null,null,null);
+			HttpResponse<String> response=observation.client().send(req,HttpResponse.BodyHandlers.ofString());
+			status=response.statusCode();providerRequestId=requestId(response);
+			if(response.statusCode()<200||response.statusCode()>=300) throw providerFailure(response,providerRequestId);
+			Map<?,?> json=mapper.readValue(response.body(),Map.class); java.util.List<?> choices=(java.util.List<?>)json.get("choices");
+			if(choices==null||choices.isEmpty()) throw new IllegalStateException("AI provider returned no choices");
+			Map<?,?> message=(Map<?,?>)((Map<?,?>)choices.get(0)).get("message"); Object content=message==null?null:message.get("content");
+			if(content==null) throw new IllegalStateException("AI provider returned empty content");
+			log("FINISHED",context,model,target,apiKey,observation,status,providerRequestId,null);
 			return String.valueOf(content);
-		}
-		catch (Exception exception) {
-			log("FINISHED", context, model, target, apiKey, observation, status,
-				providerRequestId, exception.getClass().getName());
-			if (exception instanceof RuntimeException runtime) {
-				throw runtime;
-			}
-			throw new IllegalStateException("AI provider call failed: " + exception.getMessage(),
-				exception);
-		}
+		} catch (ProviderHttpException e){log("FINISHED",context,model,target,apiKey,observation,status,providerRequestId,e.getClass().getName());throw e;} catch(Exception e){log("FINISHED",context,model,target,apiKey,observation,status,providerRequestId,e.getClass().getName());throw new IllegalStateException("AI provider request failed",e);}
 	}
 
 	private ProviderHttpException providerFailure(HttpResponse<String> response,

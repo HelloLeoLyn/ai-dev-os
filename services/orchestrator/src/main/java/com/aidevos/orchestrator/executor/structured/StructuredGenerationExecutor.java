@@ -8,11 +8,12 @@ import com.aidevos.orchestrator.execution.ExecutionContext;
 import com.aidevos.orchestrator.execution.ExecutionResult;
 import com.aidevos.orchestrator.executor.AgentExecutor;
 import com.aidevos.orchestrator.executor.codex.CodexOutputSchemaProvider;
-import com.aidevos.orchestrator.modelregistry.ModelResolutionException;
 import com.aidevos.orchestrator.modelregistry.ModelResolver;
 import com.aidevos.orchestrator.modelregistry.ResolvedModel;
+import com.aidevos.orchestrator.modelregistry.ModelExecutionContext;
 import com.aidevos.orchestrator.validationplan.AiProviderClient;
 import com.aidevos.orchestrator.validationplan.ProviderHttpException;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
@@ -85,8 +86,8 @@ public class StructuredGenerationExecutor implements AgentExecutor {
 		String content;
 		try {
 			content = providerClient.chatCompletion(requestContext(context, resolved),
-				resolved.baseUrl(), credential,
-				resolved.resolvedModelId(), systemPrompt, userPrompt);
+				NetworkExecutionContext.fromSnapshot(context.getRouteSnapshot()),
+				context.getModelExecutionContext(), credential, systemPrompt, userPrompt);
 		}
 		catch (ProviderHttpException exception) {
 			return failure("Structured generation failed: " + exception.getMessage(),
@@ -148,24 +149,10 @@ public class StructuredGenerationExecutor implements AgentExecutor {
 		return result;
 	}
 
-	/** 模型解析复用 ModelResolver（provider/baseUrl/credentialRef/model）。 */
 	private ResolvedModel resolveModel(ExecutionContext context) {
-		if (modelResolver == null) {
-			throw new IllegalStateException(
-				"Model resolver is not configured; model resolution must fail closed");
-		}
-		String requestedModelId = parameterString(context, "requestedModelId");
-		String agentDefaultModelId = parameterString(context, "agentDefaultModelId");
-		try {
-			// 注意：不调用 requireExecutor —— ModelDefinition.executorType 是 "codex"
-			// （Provider/凭据解析路径），本执行器只是用同一 provider/baseUrl/model 走
-			// HTTP chat/completions，不依赖 codex CLI，不存在 executor 不匹配。
-			return modelResolver.resolve(requestedModelId, agentDefaultModelId);
-		}
-		catch (ModelResolutionException exception) {
-			throw new ModelResolutionException(exception.code(),
-				"Model resolution failed: " + exception.getMessage());
-		}
+		ModelExecutionContext frozen = context.getModelExecutionContext();
+		if (frozen == null) throw new IllegalStateException("MODEL_EXECUTION_CONTEXT_REQUIRED");
+		return frozen.asResolvedModel();
 	}
 
 	private String credentialValue(String credentialRef) {

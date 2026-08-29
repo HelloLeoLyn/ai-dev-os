@@ -1,24 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 
-import { getDefaultModel, getModelRoutes, modelRegistryApi } from '../api/models'
-import ModelRouteTable from '../components/ModelRouteTable.vue'
+import { getDefaultModel, modelRegistryApi } from '../api/models'
 import ModelTable from '../components/ModelTable.vue'
 import ProviderTable from '../components/ProviderTable.vue'
 import type {
   ModelDefinition,
-  ModelRoute,
   ProviderDefinition,
   ProviderStatus,
 } from '../types/model'
 
 const providers = ref<ProviderDefinition[]>([])
 const models = ref<ModelDefinition[]>([])
-const routes = ref<ModelRoute[]>([])
 const providerStatuses = ref<Record<string, ProviderStatus>>({})
 const defaultModelId = ref<string | null>(null)
 const loading = ref(true)
 const errorMessage = ref<string | null>(null)
+const providerTable = ref<{ openCreate: () => void } | null>(null)
+const modelTable = ref<{ openCreate: () => void } | null>(null)
 
 const enabledCount = computed(
   () => providers.value.filter((provider) => provider.enabled).length,
@@ -29,15 +28,13 @@ async function load(): Promise<void> {
   errorMessage.value = null
 
   try {
-    const [providerList, modelList, routeList, defaultModel] = await Promise.all([
+    const [providerList, modelList, defaultModel] = await Promise.all([
       modelRegistryApi.listProviders(),
       modelRegistryApi.listModels(),
-      getModelRoutes(),
       getDefaultModel(),
     ])
     providers.value = providerList
     models.value = modelList
-    routes.value = routeList
     defaultModelId.value = defaultModel.modelId
     const statuses: Record<string, ProviderStatus> = {}
     await Promise.all(
@@ -75,9 +72,7 @@ onMounted(load)
           配置 Model / Provider / Executor 绑定。Credential Ref 只保存环境变量 / Secret 引用，不保存 Secret 本身。
         </p>
       </div>
-      <el-tag type="info" effect="dark">
-        {{ enabledCount }} / {{ providers.length }} providers enabled
-      </el-tag>
+      <div class="header-actions"><el-button type="primary" @click="providerTable?.openCreate()">新增 Provider</el-button><el-button type="primary" @click="modelTable?.openCreate()">新增 Model</el-button><el-tag type="info" effect="dark">{{ enabledCount }} / {{ providers.length }} providers enabled</el-tag></div>
     </header>
 
     <el-card v-if="errorMessage" shadow="never">
@@ -92,6 +87,7 @@ onMounted(load)
           <small class="card-hint">Base URL 与 Credential Ref 由服务端解析；前端只提交引用名称。</small>
         </template>
         <ProviderTable
+          ref="providerTable"
           :providers="providers"
           :statuses="providerStatuses"
           :loading="loading"
@@ -104,6 +100,7 @@ onMounted(load)
           <span class="card-title">Model</span>
         </template>
         <ModelTable
+          ref="modelTable"
           :models="models"
           :providers="providers"
           :default-model-id="defaultModelId"
@@ -112,12 +109,6 @@ onMounted(load)
         />
       </el-card>
 
-      <el-card shadow="never">
-        <template #header>
-          <span class="card-title">路由规则（只读，来自 models.yaml）</span>
-        </template>
-        <ModelRouteTable :routes="routes" :loading="loading" />
-      </el-card>
     </template>
   </section>
 </template>
@@ -144,4 +135,5 @@ onMounted(load)
 .page-state--error {
   color: var(--color-danger);
 }
+.header-actions { display:flex; align-items:center; gap:.5rem; flex-wrap:wrap; }
 </style>

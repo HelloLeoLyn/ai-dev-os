@@ -12,6 +12,7 @@ public class ProviderDefinition {
 	private String baseUrl;
 	private String credentialRef;
 	private boolean enabled = true;
+	private long version = 1;
 
 	public ProviderDefinition() {
 	}
@@ -55,4 +56,5 @@ public class ProviderDefinition {
 	public void setEnabled(boolean enabled) {
 		this.enabled = enabled;
 	}
+	public long getVersion(){return version;} public void setVersion(long v){version=v;}
 }

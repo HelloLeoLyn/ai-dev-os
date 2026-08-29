@@ -7,6 +7,9 @@ export interface AgentDefinition {
   description: string | null
   permissionLevel: string | null
   enabled: boolean
+  requiresExecutionRoute?: boolean
+  version?: string | null
+  executorConfig?: Record<string, unknown>
 }
 
 export type AgentRuntimeStatus = 'ONLINE' | 'IDLE' | 'RUNNING' | 'ERROR' | 'DISABLED'

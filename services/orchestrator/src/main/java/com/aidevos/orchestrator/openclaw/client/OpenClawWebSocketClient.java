@@ -20,6 +20,7 @@ import com.aidevos.orchestrator.openclaw.model.GatewayEvent;
 import com.aidevos.orchestrator.openclaw.model.GatewayRequest;
 import com.aidevos.orchestrator.openclaw.model.GatewayResponse;
 import com.aidevos.orchestrator.network.NetworkAwareHttpClientFactory;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -52,6 +53,9 @@ public class OpenClawWebSocketClient implements OpenClawClient, WebSocket.Listen
 	private volatile CompletableFuture<Void> connectFuture;
 
 	private volatile String connectRequestId;
+	private final Map<String, OpenClawWebSocketClient> partitions = new ConcurrentHashMap<>();
+	private final String partitionKey;
+	private final Map<String, OpenClawWebSocketClient> partitionOwner;
 
 	@Autowired
 	public OpenClawWebSocketClient(OpenClawProperties properties, ObjectMapper objectMapper,
@@ -60,6 +64,8 @@ public class OpenClawWebSocketClient implements OpenClawClient, WebSocket.Listen
 		this.objectMapper = objectMapper;
 		this.explicitHttpClient = null;
 		this.httpClientFactory = httpClientFactory;
+			this.partitionKey = null;
+			this.partitionOwner = null;
 		this.deviceIdentityStore = new OpenClawDeviceIdentityStore(
 				properties.getDeviceIdentityPath(), objectMapper);
 	}
@@ -74,12 +80,28 @@ public class OpenClawWebSocketClient implements OpenClawClient, WebSocket.Listen
 		this.objectMapper = objectMapper;
 		this.explicitHttpClient = httpClient;
 		this.httpClientFactory = null;
+		this.partitionKey = null;
+		this.partitionOwner = null;
 		this.deviceIdentityStore = new OpenClawDeviceIdentityStore(
 				properties.getDeviceIdentityPath(), objectMapper);
 	}
 
 	@Override
 	public synchronized CompletableFuture<Void> connect() {
+		return connect(NetworkExecutionContext.fromSnapshot(Map.of("networkProfileId","legacy","networkProfileVersion",0,"networkMode","DIRECT","noProxy","localhost,127.0.0.1,::1")));
+	}
+	private OpenClawWebSocketClient(OpenClawProperties properties, ObjectMapper objectMapper, NetworkAwareHttpClientFactory factory, String key, Map<String,OpenClawWebSocketClient> owner) {
+		this.properties=properties; this.objectMapper=objectMapper; this.explicitHttpClient=null; this.httpClientFactory=factory; this.partitionKey=key;
+		this.partitionOwner=owner;
+		this.deviceIdentityStore=new OpenClawDeviceIdentityStore(properties.getDeviceIdentityPath(),objectMapper);
+	}
+	@Override public synchronized CompletableFuture<Void> connect(NetworkExecutionContext networkContext) {
+		if(networkContext==null) throw new IllegalStateException("NETWORK_EXECUTION_CONTEXT_REQUIRED");
+		if (partitionKey == null && httpClientFactory != null) {
+			String key=fingerprint(networkContext);
+			OpenClawWebSocketClient child=partitions.computeIfAbsent(key,k->new OpenClawWebSocketClient(properties,objectMapper,httpClientFactory,k,partitions));
+			return child.connect(networkContext);
+		}
 		if (isConnected()) {
 			return CompletableFuture.completedFuture(null);
 		}
@@ -89,7 +111,7 @@ public class OpenClawWebSocketClient implements OpenClawClient, WebSocket.Listen
 
 		connectFuture = new CompletableFuture<>();
 		HttpClient client = explicitHttpClient != null ? explicitHttpClient
-			: httpClientFactory.client(properties.getConnectTimeout());
+			: httpClientFactory.client(networkContext, properties.getConnectTimeout());
 		client.newWebSocketBuilder()
 			.connectTimeout(properties.getConnectTimeout())
 			.header("Origin", "http://127.0.0.1:18789")
@@ -104,6 +126,16 @@ public class OpenClawWebSocketClient implements OpenClawClient, WebSocket.Listen
 			});
 		return connectFuture;
 	}
+	@Override public CompletableFuture<GatewayResponse> request(String method, Map<String,Object> params, NetworkExecutionContext context) {
+		if(context==null) return CompletableFuture.failedFuture(new IllegalStateException("NETWORK_EXECUTION_CONTEXT_REQUIRED"));
+		if(partitionKey==null && httpClientFactory!=null) { OpenClawWebSocketClient child=partitions.get(fingerprint(context)); if(child==null)return CompletableFuture.failedFuture(new IllegalStateException("NETWORK_CONTEXT_NOT_CONNECTED")); return child.request(method,params); }
+		return request(method,params);
+	}
+	String fingerprint(NetworkExecutionContext c){URI gateway=URI.create(properties.getGatewayUrl());String target=(gateway.getScheme()==null?"":gateway.getScheme().toLowerCase())+"://"+(gateway.getHost()==null?"":gateway.getHost().toLowerCase())+":"+effectivePort(gateway);if(c.bypass(gateway.getHost())||c.mode()==com.aidevos.orchestrator.network.ProxyMode.DIRECT)return target+"|DIRECT";String effective="https".equalsIgnoreCase(gateway.getScheme())?first(c.httpsProxy(),c.httpProxy(),c.socks5Proxy()):first(c.httpProxy(),c.socks5Proxy());return String.join("|",target,String.valueOf(c.mode()),safe(c.protocol()),safe(c.profileId()),String.valueOf(c.profileVersion()),safe(c.noProxy()),canonical(effective),canonical(c.httpProxy()),canonical(c.httpsProxy()),canonical(c.socks5Proxy()));}
+	private int effectivePort(URI uri){if(uri.getPort()>0)return uri.getPort();return "wss".equalsIgnoreCase(uri.getScheme())||"https".equalsIgnoreCase(uri.getScheme())?443:80;}
+	private String first(String... values){for(String value:values)if(value!=null&&!value.isBlank())return value;return null;}
+	private String canonical(String raw){if(raw==null||raw.isBlank())return "";try{URI uri=URI.create(raw);if(uri.getUserInfo()!=null||uri.getScheme()==null||uri.getHost()==null||uri.getPort()<1)return "INVALID";return uri.getScheme().toLowerCase()+"://"+uri.getHost().toLowerCase()+":"+uri.getPort();}catch(Exception e){return "INVALID";}}
+	private String safe(String value){return value==null?"":value;}
 
 	@Override
 	public CompletableFuture<GatewayResponse> send(GatewayRequest request) {
@@ -174,6 +206,7 @@ public class OpenClawWebSocketClient implements OpenClawClient, WebSocket.Listen
 		}
 		webSocket = null;
 		failPending(new IllegalStateException("OpenClaw Gateway WebSocket closed"));
+		removePartition();
 	}
 
 	@Override
@@ -294,6 +327,8 @@ public class OpenClawWebSocketClient implements OpenClawClient, WebSocket.Listen
 				"signature", identity.sign(signaturePayload),
 				"signedAt", signedAt,
 				"nonce", nonce);
+		Map<String, String> auth = properties.getToken() == null || properties.getToken().isBlank()
+				? Map.of() : Map.of("token", properties.getToken());
 		Map<String, Object> params = Map.ofEntries(
 				Map.entry("minProtocol", PROTOCOL_VERSION),
 				Map.entry("maxProtocol", PROTOCOL_VERSION),
@@ -304,7 +339,7 @@ public class OpenClawWebSocketClient implements OpenClawClient, WebSocket.Listen
 				Map.entry("caps", List.of()),
 				Map.entry("commands", List.of()),
 				Map.entry("permissions", Map.of()),
-				Map.entry("auth", Map.of("token", properties.getToken())),
+				Map.entry("auth", auth),
 				Map.entry("locale", "en-US"),
 				Map.entry("userAgent", "ai-dev-os-orchestrator/1.2.2"));
 		send(new GatewayRequest(connectRequestId, "connect", params));
@@ -339,11 +374,13 @@ public class OpenClawWebSocketClient implements OpenClawClient, WebSocket.Listen
 	}
 
 	private void failConnection(Throwable error) {
+		removePartition();
 		CompletableFuture<Void> future = connectFuture;
 		if (future != null && !future.isDone()) {
 			future.completeExceptionally(error);
 		}
 	}
+	private void removePartition(){if(partitionOwner!=null&&partitionKey!=null)partitionOwner.remove(partitionKey,this);}
 
 	private void failPending(Throwable error) {
 		pendingRequests.forEach((id, future) -> future.completeExceptionally(error));

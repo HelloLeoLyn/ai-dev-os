@@ -13,6 +13,7 @@ import com.aidevos.orchestrator.model.ExecutionRecord;
 import com.aidevos.orchestrator.model.TaskDefinition;
 import com.aidevos.orchestrator.plan.StepExecutionType;
 import com.aidevos.orchestrator.execution.workspace.ExecutionWorkspaceService;
+import com.aidevos.orchestrator.executionroute.ExecutionRouteResolver;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -57,6 +58,19 @@ class ExecutionEngineTest {
 		assertNotNull(record.getExecutionId());
 		assertNotNull(record.getStartedAt());
 		assertNotNull(record.getCompletedAt());
+	}
+
+	@Test
+	void mockAgentExecutesWithoutConsultingExecutionRouteResolver() {
+		AgentManager agentManager = createAgentManager();
+		ExecutionEngine engine = createExecutionEngine(agentManager, new ExecutionRecordManager());
+		ExecutionRouteResolver routeResolver = mock(ExecutionRouteResolver.class);
+		engine.setExecutionRouteResolver(routeResolver);
+
+		ExecutionResult result = engine.execute(createTask("planner"));
+
+		assertTrue(result.isSuccess());
+		verify(routeResolver, never()).resolve(any());
 	}
 
 	@Test

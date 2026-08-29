@@ -52,6 +52,8 @@ class CoderPromptBuilderTest {
 		assertTrue(prompt.contains("search and file reads are already complete"));
 		assertTrue(prompt.contains("Do not request or invoke tools"));
 		assertTrue(prompt.contains("exactly one Analysis JSON object"));
+		assertTrue(prompt.contains("exactly these four keys and no others"));
+		assertTrue(prompt.contains("Do NOT include a JSON Schema descriptor such as type"));
 		assertTrue(prompt.contains("Do not use Markdown code fences"));
 		assertTrue(prompt.contains("class HelloController {}"));
 		assertFalse(prompt.contains("Implement the coding task"));

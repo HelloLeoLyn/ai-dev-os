@@ -1,0 +1,50 @@
+2026-08-29 00:10:26 [main] INFO  com.jjx.JjxAdminApplication - Starting JjxAdminApplication v1.0.0 using Java 21.0.11 with PID 3537294 (/home/administrator/jjx/jjx-server/target/jjx-server-1.0.0.jar started by administrator in /home/administrator/workspace/ai-dev-os)
+2026-08-29 00:10:26 [main] DEBUG com.jjx.JjxAdminApplication - Running with Spring Boot v3.4.12, Spring v6.2.14
+2026-08-29 00:10:26 [main] INFO  com.jjx.JjxAdminApplication - The following 1 profile is active: "dev"
+2026-08-29 00:10:27 [main] INFO  o.s.d.r.c.RepositoryConfigurationDelegate - Multiple Spring Data modules found, entering strict repository configuration mode
+2026-08-29 00:10:27 [main] INFO  o.s.d.r.c.RepositoryConfigurationDelegate - Bootstrapping Spring Data Redis repositories in DEFAULT mode.
+2026-08-29 00:10:27 [main] INFO  o.s.d.r.c.RepositoryConfigurationDelegate - Finished Spring Data repository scanning in 15 ms. Found 0 Redis repository interfaces.
+2026-08-29 00:10:27 [main] INFO  o.s.b.w.e.tomcat.TomcatWebServer - Tomcat initialized with port 8080 (http)
+2026-08-29 00:10:27 [main] INFO  o.a.catalina.core.StandardService - Starting service [Tomcat]
+2026-08-29 00:10:27 [main] INFO  o.a.catalina.core.StandardEngine - Starting Servlet engine: [Apache Tomcat/10.1.49]
+2026-08-29 00:10:27 [main] INFO  o.a.c.c.C.[Tomcat].[localhost].[/] - Initializing Spring embedded WebApplicationContext
+2026-08-29 00:10:27 [main] INFO  o.s.b.w.s.c.ServletWebServerApplicationContext - Root WebApplicationContext: initialization completed in 1729 ms
+2026-08-29 00:10:28 [main] WARN  c.b.m.c.injector.DefaultSqlInjector - class com.jjx.system.domain.entity.SysConfig ,Not found @TableId annotation, Cannot use Mybatis-Plus 'xxById' Method.
+2026-08-29 00:10:28 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: BomController
+2026-08-29 00:10:28 [main] WARN  c.b.m.c.injector.DefaultSqlInjector - class com.jjx.system.domain.entity.SysUserRole ,Not found @TableId annotation, Cannot use Mybatis-Plus 'xxById' Method.
+2026-08-29 00:10:29 [main] INFO  c.jjx.framework.common.RedisTestUtil - ✅ Redis连接测试成功！配置正确，连接正常。
+2026-08-29 00:10:29 [main] INFO  c.jjx.framework.common.RedisTestUtil - 测试键: jjx:redis:test:connection, 测试值: Redis connection test successful at 1787933429225
+2026-08-29 00:10:29 [main] INFO  c.jjx.framework.common.RedisTestUtil - ✅ Redis对象序列化测试成功！
+2026-08-29 00:10:29 [main] INFO  c.jjx.framework.common.RedisTestUtil - 测试对象: RedisTestUtil.TestObject(name=测试对象, value=123, timestamp=1787933429425)
+2026-08-29 00:10:29 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: InventoryMaterialController
+2026-08-29 00:10:29 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: InventoryStorageLocationController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: InventoryWarehouseController
+2026-08-29 00:10:30 [main] WARN  c.b.m.c.injector.DefaultSqlInjector - class com.jjx.product.domain.entity.ConfigModel ,Not found @TableId annotation, Cannot use Mybatis-Plus 'xxById' Method.
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: ProductConfigController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: ProductController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: ProductInstanceController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: ToolingController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: WorkReportController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: PurchaseInvoiceController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: PurchaseOrderController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: PurchasePaymentController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: PurchaseReceiptController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: PurchaseSupplierController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: CustomerController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: InquiryController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: OrderController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: OrderReviewController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: QuotationController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: SampleOrderController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: SampleTransferController
+2026-08-29 00:10:30 [main] WARN  c.b.m.c.injector.DefaultSqlInjector - class com.jjx.system.domain.entity.SysRoleMenu ,Not found @TableId annotation, Cannot use Mybatis-Plus 'xxById' Method.
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: SysDictController
+2026-08-29 00:10:30 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: EventConfigController
+2026-08-29 00:10:31 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: SysDeptController
+2026-08-29 00:10:31 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: SysMenuController
+2026-08-29 00:10:31 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: SysRoleController
+2026-08-29 00:10:31 [main] DEBUG c.j.f.c.controller.BaseController - BaseController initialized for: SysUserController
+2026-08-29 00:10:31 [main] INFO  o.s.b.w.e.tomcat.TomcatWebServer - Tomcat started on port 8080 (http) with context path '/'
+2026-08-29 00:10:31 [main] INFO  com.jjx.JjxAdminApplication - Started JjxAdminApplication in 5.904 seconds (process running for 6.302)
+2026-08-29 00:10:38 [SpringApplicationShutdownHook] INFO  o.s.b.w.e.tomcat.GracefulShutdown - Commencing graceful shutdown. Waiting for active requests to complete
+2026-08-29 00:10:38 [tomcat-shutdown] INFO  o.s.b.w.e.tomcat.GracefulShutdown - Graceful shutdown complete

@@ -50,6 +50,8 @@ public class AgentConfigLoader {
 		agentDefinition.setVersion(YamlConfigSupport.string(agent, "version"));
 		agentDefinition.setPermissionLevel(YamlConfigSupport.string(agent, "permissionLevel"));
 		agentDefinition.setEnabled(YamlConfigSupport.bool(agent, "enabled", true));
+		agentDefinition.setRequiresExecutionRoute(
+			YamlConfigSupport.bool(agent, "requiresExecutionRoute", false));
 		return agentDefinition;
 	}
 

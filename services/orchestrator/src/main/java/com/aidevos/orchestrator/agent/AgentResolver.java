@@ -47,6 +47,18 @@ public class AgentResolver {
 		return new ResolvedAgent(agent, executor);
 	}
 
+	/** Resolves the agent selected by an immutable ExecutionRoute snapshot. */
+	public ResolvedAgent resolveById(String agentName, TaskDefinition taskDefinition) {
+		if (agentName == null || agentName.isBlank()) throw new AgentResolutionException("Route agent is required");
+		AgentDefinition agent = agentManager.getAgent(agentName);
+		if (agent == null) throw new AgentResolutionException("Agent not found: " + agentName);
+		validateEnabled(agent);
+		validateCapabilities(agent, taskDefinition.getRequiredCapabilities());
+		AgentExecutor executor = executorManager.getExecutorForStep(agent.getName(), taskDefinition.getParameters());
+		if (executor == null) throw new AgentResolutionException("Executor not found: " + agent.getExecutor() + " for agent: " + agent.getName());
+		return new ResolvedAgent(agent, executor);
+	}
+
 	private AgentDefinition resolveDefinition(TaskDefinition taskDefinition) {
 		String agentName = taskDefinition.getAgentName();
 		if (agentName != null && !agentName.isBlank()) {

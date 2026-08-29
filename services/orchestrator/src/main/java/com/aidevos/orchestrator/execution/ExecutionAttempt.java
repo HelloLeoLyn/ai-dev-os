@@ -1,6 +1,8 @@
 package com.aidevos.orchestrator.execution;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import com.aidevos.orchestrator.job.JobLease;
 
@@ -20,6 +22,7 @@ public class ExecutionAttempt {
 	private volatile int recoveryCount;
 	private volatile Instant startedAt;
 	private volatile Instant completedAt;
+	private final Map<String,Object> routeSnapshot = new LinkedHashMap<>();
 
 	public ExecutionAttempt(String id, String jobId, int attemptNo) {
 		this(id, jobId, attemptNo, Instant.now());
@@ -121,6 +124,35 @@ public class ExecutionAttempt {
 
 	public synchronized void setExecutionId(String executionId) {
 		this.executionId = executionId;
+	}
+
+	public synchronized void freezeRouteSnapshot(Map<String,Object> snapshot) {
+		if (snapshot == null || snapshot.isEmpty()) throw new IllegalArgumentException("Route snapshot is required");
+		Map<String,Object> candidate = normalizedSnapshot(snapshot);
+		if (candidate.isEmpty()) throw new IllegalArgumentException("Route snapshot is required");
+		if (routeSnapshot.isEmpty()) {
+			routeSnapshot.putAll(candidate);
+			return;
+		}
+		if (!routeSnapshot.equals(candidate)) {
+			throw new IllegalStateException("EXECUTION_ROUTE_SNAPSHOT_CONFLICT");
+		}
+	}
+
+	public synchronized Map<String,Object> getRouteSnapshot() { return java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(routeSnapshot)); }
+	public synchronized void restoreRouteSnapshot(Map<String,Object> snapshot) {
+		routeSnapshot.clear();
+		routeSnapshot.putAll(normalizedSnapshot(snapshot));
+	}
+
+	private static Map<String,Object> normalizedSnapshot(Map<String,Object> snapshot) {
+		Map<String,Object> normalized = new LinkedHashMap<>();
+		if (snapshot != null) {
+			snapshot.forEach((key, value) -> {
+				if (key != null && value != null) normalized.put(key, value);
+			});
+		}
+		return normalized;
 	}
 
 	public String getId() {

@@ -58,7 +58,7 @@ public class ModelRegistryService {
 		if (existing == null) {
 			throw new IllegalArgumentException("Provider not found: " + providerId);
 		}
-		providerRepository.save(copy(definition));
+		definition.setVersion(existing.getVersion()+1); providerRepository.save(copy(definition));
 		return providerRepository.get(providerId);
 	}
 
@@ -69,6 +69,7 @@ public class ModelRegistryService {
 			throw new IllegalArgumentException("Provider not found: " + providerId);
 		}
 		existing.setEnabled(enabled);
+		existing.setVersion(existing.getVersion()+1);
 		providerRepository.save(existing);
 		return providerRepository.get(providerId);
 	}
@@ -101,7 +102,7 @@ public class ModelRegistryService {
 		if (existing == null) {
 			throw new IllegalArgumentException("Model not found: " + modelId);
 		}
-		modelRepository.save(copy(definition));
+		definition.setVersion(existing.getVersion()+1); modelRepository.save(copy(definition));
 		return modelRepository.get(modelId);
 	}
 
@@ -112,6 +113,7 @@ public class ModelRegistryService {
 			throw new IllegalArgumentException("Model not found: " + modelId);
 		}
 		existing.setEnabled(enabled);
+		existing.setVersion(existing.getVersion()+1);
 		modelRepository.save(existing);
 		return modelRepository.get(modelId);
 	}
@@ -274,6 +276,7 @@ public class ModelRegistryService {
 		target.setBaseUrl(source.getBaseUrl());
 		target.setCredentialRef(source.getCredentialRef());
 		target.setEnabled(source.isEnabled());
+		target.setVersion(source.getVersion());
 		return target;
 	}
 
@@ -285,6 +288,10 @@ public class ModelRegistryService {
 		target.setExecutorType(source.getExecutorType());
 		target.setEnabled(source.isEnabled());
 		target.setCapabilities(source.getCapabilities());
+		target.setTemperature(source.getTemperature()); target.setMaxTokens(source.getMaxTokens());
+		target.setRequestTimeoutSeconds(source.getRequestTimeoutSeconds()); target.setMaxRetries(source.getMaxRetries());
+		target.setDefaultNetworkProfileId(source.getDefaultNetworkProfileId());
+		target.setVersion(source.getVersion());
 		return target;
 	}
 }

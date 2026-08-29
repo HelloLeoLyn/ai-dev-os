@@ -50,7 +50,9 @@ describe('Model / Provider registry UI', () => {
   })
 
   it('supports creating and editing providers', () => {
-    expect(providerSource).toContain('New Provider')
+    expect(viewSource).toContain('新增 Provider')
+    expect(providerSource).toContain('el-dialog')
+    expect(providerSource).toContain('el-drawer')
     expect(providerSource).toContain('编辑')
     expect(providerSource).toContain('baseUrl')
     expect(providerSource).toContain('https://api.deepseek.com')
@@ -58,7 +60,9 @@ describe('Model / Provider registry UI', () => {
   })
 
   it('supports creating and editing models with provider + executor binding', () => {
-    expect(modelSource).toContain('New Model')
+    expect(viewSource).toContain('新增 Model')
+    expect(modelSource).toContain('el-dialog')
+    expect(modelSource).toContain('el-drawer')
     expect(modelSource).toContain('deepseek-v4-flash')
     expect(modelSource).toContain('executorType')
     expect(modelSource).toContain('capabilities')

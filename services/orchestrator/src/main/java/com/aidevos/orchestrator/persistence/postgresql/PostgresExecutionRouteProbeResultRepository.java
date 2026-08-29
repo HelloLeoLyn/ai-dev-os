@@ -1,0 +1,3 @@
+package com.aidevos.orchestrator.persistence.postgresql;
+import com.aidevos.orchestrator.executionroute.*;
+final class PostgresExecutionRouteProbeResultRepository implements ExecutionRouteProbeResultRepository {private static final String TYPE="execution-route-probe-result";private final PostgresDocumentStore store;PostgresExecutionRouteProbeResultRepository(PostgresDocumentStore s){store=s;}public ExecutionRouteProbeResult get(String id){return store.get(TYPE,id,ExecutionRouteProbeResult.class);}public void save(ExecutionRouteProbeResult value){store.put(TYPE,value.routeId(),value,null);}public void delete(String id){store.delete(TYPE,id);}}

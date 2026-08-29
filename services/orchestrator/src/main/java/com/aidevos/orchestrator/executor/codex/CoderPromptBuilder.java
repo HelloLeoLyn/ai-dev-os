@@ -21,6 +21,8 @@ public class CoderPromptBuilder {
 				Deterministic search and file reads are already complete; the inputs contain all evidence required.
 				Do not request or invoke tools, commands, searches, or additional file reads.
 				Return exactly one Analysis JSON object matching the provided output schema.
+				The JSON root MUST contain exactly these four keys and no others: schemaVersion, summary, findings, recommendations.
+				Do NOT include a JSON Schema descriptor such as type, properties, required, or any envelope/wrapper object.
 				Do not use Markdown code fences and do not add explanatory text before or after the JSON.
 				Task: %s
 				Explicit predecessor inputs: %s
@@ -52,7 +54,8 @@ public class CoderPromptBuilder {
 			git-status-after.txt, and untracked-files.txt.
 			A command name such as 'git diff --check' is not an evidence ref. If command output is
 			material evidence, reference codex-events.jsonl or another artifact that actually contains it.
-			Do not invent evidence. An empty evidenceRefs array is valid when no reliable reference exists.
+			Do not invent evidence. At least one valid SOURCE_FILE or ARTIFACT evidenceRef is required;
+			if the approved predecessor inputs do not contain source evidence, fail instead of claiming success.
 			""" : "";
 		String executionHandoff = handoff == null ? "" : """
 

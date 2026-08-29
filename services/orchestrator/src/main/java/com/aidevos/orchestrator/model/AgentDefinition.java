@@ -18,6 +18,7 @@ public class AgentDefinition {
 	private Instant updatedAt;
 	private String permissionLevel;
 	private boolean enabled = true;
+	private boolean requiresExecutionRoute;
 
 	public AgentDefinition() {
 	}
@@ -122,5 +123,13 @@ public class AgentDefinition {
 
 	public void setEnabled(boolean enabled) {
 		this.enabled = enabled;
+	}
+
+	public boolean isRequiresExecutionRoute() {
+		return requiresExecutionRoute;
+	}
+
+	public void setRequiresExecutionRoute(boolean requiresExecutionRoute) {
+		this.requiresExecutionRoute = requiresExecutionRoute;
 	}
 }

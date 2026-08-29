@@ -17,7 +17,29 @@ public class InMemoryExecutionAttemptRepository implements ExecutionAttemptRepos
 
 	@Override
 	public synchronized void save(ExecutionAttempt attempt) {
-		attempts.put(attempt.getId(), attempt);
+		ExecutionAttempt existing = attempts.get(attempt.getId());
+		Map<String, Object> existingSnapshot = existing == null
+			? Map.of() : existing.getRouteSnapshot();
+		Map<String, Object> incomingSnapshot = attempt.getRouteSnapshot();
+		if (!existingSnapshot.isEmpty() && !incomingSnapshot.isEmpty()
+				&& !existingSnapshot.equals(incomingSnapshot)) {
+			throw new IllegalStateException("EXECUTION_ROUTE_SNAPSHOT_CONFLICT");
+		}
+		ExecutionAttempt stored = copy(attempt);
+		if (incomingSnapshot.isEmpty() && !existingSnapshot.isEmpty()) {
+			stored.restoreRouteSnapshot(existingSnapshot);
+		}
+		attempts.put(attempt.getId(), stored);
+	}
+
+	private ExecutionAttempt copy(ExecutionAttempt source) {
+		ExecutionAttempt copy = ExecutionAttempt.restore(source.getId(), source.getJobId(),
+			source.getAttemptNo(), source.getExecutionId(), source.getStatus(),
+			source.getLeaseOwner(), source.getLeaseToken(), source.getLeaseExpiresAt(),
+			source.getHeartbeatAt(), source.getFailureCode(), source.getRecoveryCount(),
+			source.getCreatedAt(), source.getStartedAt(), source.getCompletedAt());
+		copy.restoreRouteSnapshot(source.getRouteSnapshot());
+		return copy;
 	}
 
 	@Override

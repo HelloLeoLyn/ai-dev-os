@@ -10,6 +10,7 @@ import com.aidevos.orchestrator.execution.ExecutionResult;
 import com.aidevos.orchestrator.executor.codex.CodexOutputSchemaProvider;
 import com.aidevos.orchestrator.modelregistry.ModelResolver;
 import com.aidevos.orchestrator.modelregistry.ResolvedModel;
+import com.aidevos.orchestrator.modelregistry.ModelExecutionContext;
 import com.aidevos.orchestrator.validationplan.AiProviderClient;
 import com.aidevos.orchestrator.validationplan.ProviderHttpException;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * STRUCTURED-PROPOSAL-NO-TOOLS-EXECUTOR-V1：无工具结构化生成执行器测试。
@@ -29,6 +33,35 @@ import static org.mockito.Mockito.when;
  * Provider 不可用 → 明确失败不回退 Codex；请求只含 system/user + schema + model 参数。
  */
 class StructuredGenerationExecutorTest {
+
+	@Test
+	void routeSnapshotOverridesTaskRequestedModelAndMissingSnapshotFailsBeforeProvider() {
+		when(schemaProvider.proposalSchemaText()).thenReturn(PROPOSAL_SCHEMA);
+		org.mockito.Mockito.doReturn(VALID_PROPOSAL).when(providerClient).chatCompletion(org.mockito.ArgumentMatchers.any(AiProviderClient.RequestContext.class),
+			org.mockito.ArgumentMatchers.any(com.aidevos.orchestrator.network.NetworkExecutionContext.class),
+			org.mockito.ArgumentMatchers.any(ModelExecutionContext.class),
+			org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.anyString());
+		ExecutionContext routed = context();
+		routed.getParameters().put("requestedModelId", "task-model-must-be-ignored");
+		ExecutionResult success = executor().execute(routed);
+		assertTrue(success.isSuccess());
+		assertEquals("deepseek-v4-flash", success.getMetadata().get("requestedModelId"));
+		assertEquals("deepseek-v4-flash", success.getMetadata().get("resolvedModelId"));
+		verifyNoInteractions(modelResolver);
+
+		ExecutionContext invalid = new ExecutionContext();
+		invalid.setInput("must fail closed");
+		invalid.setRouteSnapshot(Map.of("providerId", "deepseek", "executorType", "codex"));
+		ExecutionResult failure = executor().execute(invalid);
+		assertFalse(failure.isSuccess());
+		assertTrue(failure.getMessage().contains("MODEL_EXECUTION_CONTEXT_REQUIRED"));
+		verify(providerClient, org.mockito.Mockito.times(1)).chatCompletion(
+			org.mockito.ArgumentMatchers.any(AiProviderClient.RequestContext.class),
+			org.mockito.ArgumentMatchers.any(com.aidevos.orchestrator.network.NetworkExecutionContext.class),
+			org.mockito.ArgumentMatchers.any(ModelExecutionContext.class), org.mockito.ArgumentMatchers.anyString(),
+			org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+	}
 
 	private static final ResolvedModel RESOLVED = new ResolvedModel("AUTO",
 		"deepseek-v4-flash", "deepseek", "codex", "https://api.deepseek.com",
@@ -71,7 +104,6 @@ class StructuredGenerationExecutorTest {
 	private final ObjectMapper mapper = new ObjectMapper();
 
 	private StructuredGenerationExecutor executor() {
-		when(modelResolver.resolve(null, null)).thenReturn(RESOLVED);
 		when(schemaProvider.proposalSchemaText()).thenReturn(PROPOSAL_SCHEMA);
 		return new StructuredGenerationExecutor(modelResolver, providerClient,
 			schemaProvider, mapper) {
@@ -92,7 +124,19 @@ class StructuredGenerationExecutorTest {
 		context.getMetadata().put("planRunId", "run-1");
 		context.getMetadata().put("stepId", "step-1");
 		context.getMetadata().put("attemptId", "attempt-1");
+		context.setRouteSnapshot(routeSnapshot());
+		context.setModelExecutionContext(ModelExecutionContext.fromSnapshot(context.getRouteSnapshot()));
 		return context;
+	}
+
+	private Map<String,Object> routeSnapshot() {
+		return Map.ofEntries(Map.entry("modelId", "deepseek-v4-flash"),
+			Map.entry("providerId", "deepseek"), Map.entry("executorType", "codex"),
+			Map.entry("baseUrl", "https://api.deepseek.com"),
+			Map.entry("credentialRef", "DEEPSEEK_API_KEY"), Map.entry("temperature", 0.2),
+			Map.entry("maxTokens", 2048), Map.entry("networkProfileId", "direct"),
+			Map.entry("networkProfileVersion", 1), Map.entry("networkMode", "DIRECT"),
+			Map.entry("noProxy", "localhost,127.0.0.1,::1"));
 	}
 
 	@Test

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentConfigLoaderTest {
 
@@ -35,6 +37,13 @@ class AgentConfigLoaderTest {
 		assertEquals(true, agents.get(3).isEnabled());
 		assertEquals("read-only", agents.get(1).getPermissionLevel());
 		assertEquals("read-only", agents.get(6).getPermissionLevel());
+		assertFalse(agents.get(0).isRequiresExecutionRoute());
+		assertTrue(agents.get(1).isRequiresExecutionRoute());
+		assertFalse(agents.get(2).isRequiresExecutionRoute());
+		assertTrue(agents.get(3).isRequiresExecutionRoute());
+		assertTrue(agents.get(4).isRequiresExecutionRoute());
+		assertTrue(agents.get(5).isRequiresExecutionRoute());
+		assertFalse(agents.get(6).isRequiresExecutionRoute());
 	}
 
 	/** V1-FINAL-CLOSEOUT：analyst 默认模型与 coder 一致，且能被 ModelResolver 正确解析 */

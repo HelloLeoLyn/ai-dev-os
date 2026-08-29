@@ -10,6 +10,7 @@ import com.aidevos.orchestrator.execution.ExecutionContext;
 import com.aidevos.orchestrator.execution.ExecutionResult;
 import com.aidevos.orchestrator.openclaw.model.OpenClawTaskRequest;
 import com.aidevos.orchestrator.openclaw.model.OpenClawTaskResult;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
 import com.aidevos.orchestrator.openclaw.service.OpenClawTaskService;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,7 +59,7 @@ public class OpenClawExecutor implements AgentExecutor {
 		try {
 			// RUNTIME-RELIABILITY-V1：LLM/agent 调用必须有界。
 			// 超时后结束当前 attempt（返回失败），不允许 Task 永久 RUNNING。
-			taskResult = taskService.execute(request)
+			taskResult = taskService.execute(request, NetworkExecutionContext.fromSnapshot(context.getRouteSnapshot()))
 				.get(taskTimeout.toMillis(), TimeUnit.MILLISECONDS);
 		}
 		catch (TimeoutException exception) {

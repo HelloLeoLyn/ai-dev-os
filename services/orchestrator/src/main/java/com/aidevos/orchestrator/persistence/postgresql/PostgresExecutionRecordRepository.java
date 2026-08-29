@@ -3,6 +3,7 @@ package com.aidevos.orchestrator.persistence.postgresql;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 
 import com.aidevos.orchestrator.execution.ExecutionArtifact;
 import com.aidevos.orchestrator.execution.ExecutionRecordRepository;
@@ -21,7 +22,7 @@ final class PostgresExecutionRecordRepository implements ExecutionRecordReposito
 		+ "artifacts,execution_id,job_id,plan_run_id,step_run_id,attempt_id,workspace,sandbox,"
 		+ "approval_id,branch,before_head,after_head,exit_code,codex_thread_id,git_status,"
 		+ "git_diff_stat,started_at,completed_at,requested_model_id,resolved_model_id,"
-		+ "model_provider,model_executor,error_code,error_message";
+		+ "model_provider,model_executor,error_code,error_message,route_snapshot";
 
 	private final PostgresJdbc jdbc;
 	private final ObjectMapper mapper;
@@ -33,8 +34,10 @@ final class PostgresExecutionRecordRepository implements ExecutionRecordReposito
 
 	@Override
 	public void save(ExecutionRecord record) {
+		ExecutionRecord existing=get(record.getId());
+		if(existing!=null&&existing.getRouteSnapshot()!=null&&!existing.getRouteSnapshot().isEmpty()&&!existing.getRouteSnapshot().equals(record.getRouteSnapshot())) throw new IllegalStateException("EXECUTION_ROUTE_SNAPSHOT_CONFLICT");
 		jdbc.update("INSERT INTO execution_records(" + COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?,?,"
-			+ "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+			+ "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb) "
 			+ "ON CONFLICT(id) DO UPDATE SET task_id=EXCLUDED.task_id,"
 			+ "agent_name=EXCLUDED.agent_name,status=EXCLUDED.status,message=EXCLUDED.message,"
 			+ "output=EXCLUDED.output,report=EXCLUDED.report,artifacts=EXCLUDED.artifacts,"
@@ -49,7 +52,7 @@ final class PostgresExecutionRecordRepository implements ExecutionRecordReposito
 			+ "completed_at=EXCLUDED.completed_at,requested_model_id=EXCLUDED.requested_model_id,"
 			+ "resolved_model_id=EXCLUDED.resolved_model_id,model_provider=EXCLUDED.model_provider,"
 			+ "model_executor=EXCLUDED.model_executor,error_code=EXCLUDED.error_code,"
-			+ "error_message=EXCLUDED.error_message",
+				+ "error_message=EXCLUDED.error_message,route_snapshot=CASE WHEN execution_records.route_snapshot IS NULL THEN EXCLUDED.route_snapshot ELSE execution_records.route_snapshot END",
 			record.getId(), record.getTaskId(), record.getAgentName(), record.getStatus(),
 			record.getMessage(), record.getOutput(), json(record.getReport()),
 			json(record.getArtifacts()), record.getExecutionId(), record.getJobId(),
@@ -61,7 +64,7 @@ final class PostgresExecutionRecordRepository implements ExecutionRecordReposito
 			PostgresJdbc.timestamp(record.getCompletedAt()),
 			record.getRequestedModelId(), record.getResolvedModelId(),
 			record.getModelProvider(), record.getModelExecutor(),
-			record.getErrorCode(), record.getErrorMessage());
+			record.getErrorCode(), record.getErrorMessage(), json(record.getRouteSnapshot()));
 	}
 
 	@Override
@@ -125,6 +128,8 @@ final class PostgresExecutionRecordRepository implements ExecutionRecordReposito
 		record.setModelExecutor(result.getString("model_executor"));
 		record.setErrorCode(result.getString("error_code"));
 		record.setErrorMessage(result.getString("error_message"));
+		String snapshot=result.getString("route_snapshot");
+		if(snapshot!=null) try { record.setRouteSnapshot(mapper.readValue(snapshot, Map.class)); } catch(Exception e){throw new SQLException("route snapshot JSON invalid",e);}
 		record.setReport(fromJson(result.getString("report"), ExecutionReport.class));
 		record.setArtifacts(fromJsonList(result.getString("artifacts")));
 		return record;

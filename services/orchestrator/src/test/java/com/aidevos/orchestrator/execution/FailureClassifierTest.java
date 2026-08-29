@@ -75,6 +75,18 @@ class FailureClassifierTest {
 	}
 
 	@Test
+	void postgresPersistenceTimeoutIsDatabaseFailureBeforeNetworkClassification() {
+		RuntimeException failure = new IllegalStateException("PostgreSQL repository failed to save outbox",
+			new java.sql.SQLException("write failed", new java.net.SocketTimeoutException("Read timed out")));
+		assertEquals(FailureClass.DATABASE_UNAVAILABLE,
+			classifier.classify(DeterministicTool.WORKSPACE, failure));
+		assertEquals(FailureClass.DATABASE_UNAVAILABLE, FailureClassifier.classifyMessage(
+			"PostgreSQL repository failed; exceptionType=java.net.SocketTimeoutException; rootCause=Read timed out"));
+		assertEquals(FailureResponse.STOP,
+			FailureClassifier.response(FailureClass.DATABASE_UNAVAILABLE));
+	}
+
+	@Test
 	void permanentFailureClassesAreNeverRetried() {
 		for (FailureClass permanent : new FailureClass[] { FailureClass.CREDENTIAL_MISSING,
 				FailureClass.MODEL_NOT_FOUND, FailureClass.PROVIDER_DISABLED,
@@ -86,11 +98,14 @@ class FailureClassifierTest {
 	@Test
 	void transientFailureClassesAreRetried() {
 		for (FailureClass transientClass : new FailureClass[] { FailureClass.NETWORK_ERROR,
-				FailureClass.HEALTH_CHECK_FAILED, FailureClass.EXECUTOR_FAILED,
-				FailureClass.USAGE_LIMIT, FailureClass.UNKNOWN }) {
+				FailureClass.HEALTH_CHECK_FAILED }) {
 			assertEquals(true, FailureClassifier.isRetryable(transientClass));
 		}
-		assertEquals(true, FailureClassifier.isRetryable(null));
+		for (FailureClass nonToolRetry : new FailureClass[] { FailureClass.EXECUTOR_FAILED,
+				FailureClass.USAGE_LIMIT, FailureClass.UNKNOWN, FailureClass.DATABASE_UNAVAILABLE }) {
+			assertEquals(false, FailureClassifier.isRetryable(nonToolRetry));
+		}
+		assertEquals(false, FailureClassifier.isRetryable(null));
 	}
 
 	private CommandResult result(String error) {

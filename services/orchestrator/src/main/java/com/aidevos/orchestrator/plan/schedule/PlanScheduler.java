@@ -755,7 +755,7 @@ public class PlanScheduler {
 		// （如 patch.apply 消费 AI 的 code-change-proposal），经 inputArtifacts 解析。
 		Map<String, String> inputs = resolveToolInputs(run, definition);
 		ToolExecutionRequest request = ToolExecutionRequest.of(deterministicTool(definition),
-			arguments(definition), stepWorkingDirectory(definition, workspacePath(run)),
+			arguments(definition, inputs), stepWorkingDirectory(definition, workspacePath(run)),
 			stepTimeout(definition), Map.of(), inputs);
 		int maxRetries = Math.max(0, budget.maxToolRetries());
 		ToolStepContext toolContext = new ToolStepContext(run.getOriginalTaskId(),
@@ -1059,7 +1059,19 @@ public class PlanScheduler {
 		return value;
 	}
 
-	private List<String> arguments(PlanStep definition) {
+	private List<String> arguments(PlanStep definition, Map<String, String> inputs) {
+		Object pathInput = definition.toolArguments().get("pathFromInput");
+		if (pathInput instanceof String key && !key.isBlank()) {
+			String content = inputs.get(key);
+			if (content == null || content.isBlank() || content.startsWith("(no files found)")) {
+				throw new IllegalStateException("Required source path input is unavailable: " + key);
+			}
+			String path = content.lines().map(String::trim).filter(line -> !line.isBlank())
+				.findFirst().orElseThrow(() -> new IllegalStateException(
+					"Required source path input is empty: " + key));
+			if (path.contains(":")) path = path.substring(0, path.indexOf(':'));
+			return List.of("read", path);
+		}
 		Object url = definition.toolArguments().get("url");
 		if (url != null) {
 			return List.of(String.valueOf(url));

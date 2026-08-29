@@ -29,6 +29,7 @@ import com.aidevos.orchestrator.executor.git.UntrackedArtifactCollector;
 import com.aidevos.orchestrator.modelregistry.ModelResolutionException;
 import com.aidevos.orchestrator.modelregistry.ModelResolver;
 import com.aidevos.orchestrator.modelregistry.ResolvedModel;
+import com.aidevos.orchestrator.modelregistry.ModelExecutionContext;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.ObjectMapper;
@@ -41,6 +42,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -48,6 +50,40 @@ class CodexExecutorTest {
 
 	private static final ResolvedModel DEFAULT_MODEL = new ResolvedModel("AUTO", "gpt-5.6-codex",
 		"openai", "codex", null, null);
+
+	@Test
+	void routeSnapshotOverridesTaskRequestedModelWithoutConsultingResolver() {
+		CommandExecutor commands = mock(CommandExecutor.class);
+		CommandResult commandResult = new CommandResult();
+		commandResult.setSuccess(true);
+		when(commands.execute(any(CommandOptions.class))).thenReturn(commandResult);
+		ModelResolver resolver = mock(ModelResolver.class);
+		ExecutionContext context = new ExecutionContext();
+		context.setDescription("route authority");
+		context.getParameters().put("requestedModelId", "task-model-must-be-ignored");
+		Map<String,Object> snapshot = new HashMap<>();
+		snapshot.put("modelId", "route-model");
+		snapshot.put("providerId", "route-provider");
+		snapshot.put("executorType", "codex");
+		snapshot.put("networkProfileId", "direct");
+		snapshot.put("networkProfileVersion", 1);
+		snapshot.put("networkMode", "DIRECT");
+		snapshot.put("noProxy", "localhost,127.0.0.1,::1");
+		context.setRouteSnapshot(snapshot);
+		context.setModelExecutionContext(ModelExecutionContext.fromSnapshot(snapshot));
+
+		ExecutionResult result = executor(commands, "/workspace/project", new CodexProperties(),
+			resolver).execute(context);
+
+		ArgumentCaptor<CommandOptions> options = ArgumentCaptor.forClass(CommandOptions.class);
+		verify(commands).execute(options.capture());
+		assertEquals("route-model", options.getValue().getCommand().get(
+			options.getValue().getCommand().indexOf("--model") + 1));
+		assertEquals("route-model", result.getMetadata().get("requestedModelId"));
+		assertEquals("route-model", result.getMetadata().get("resolvedModelId"));
+		assertEquals("route-provider", result.getMetadata().get("modelProvider"));
+		verifyNoInteractions(resolver);
+	}
 
 	@Test
 	void shouldReturnCodexType() {
@@ -284,8 +320,11 @@ class CodexExecutorTest {
 	}
 
 	@Test
-	void shouldFailClosedWhenExplicitModelCannotBeResolved() {
+	void shouldNotConsultResolverForExplicitTaskModel() {
 		CommandExecutor commandExecutor = mock(CommandExecutor.class);
+		CommandResult commandResult = new CommandResult();
+		commandResult.setSuccess(true);
+		when(commandExecutor.execute(any(CommandOptions.class))).thenReturn(commandResult);
 		ModelResolver modelResolver = mock(ModelResolver.class);
 		when(modelResolver.resolve(nullable(String.class), nullable(String.class)))
 			.thenThrow(new ModelResolutionException(ModelResolutionException.Code.MODEL_NOT_FOUND,
@@ -293,13 +332,12 @@ class CodexExecutorTest {
 
 		ExecutionContext context = new ExecutionContext();
 		context.setDescription("Implement a new feature");
-		context.getParameters().put("requestedModelId", "deepseek-v4-flash");
+		context.getParameters().put("requestedModelId", "missing-task-model");
 
-		ModelResolutionException exception = assertThrows(ModelResolutionException.class,
-			() -> executor(commandExecutor, "/workspace/project", new CodexProperties(),
-				modelResolver).execute(context));
-		assertEquals(ModelResolutionException.Code.MODEL_NOT_FOUND, exception.code());
-		verify(commandExecutor, never()).execute(any(CommandOptions.class));
+		ExecutionResult result = executor(commandExecutor, "/workspace/project", new CodexProperties(),
+			modelResolver).execute(context);
+		assertTrue(result.isSuccess());
+		verifyNoInteractions(modelResolver);
 	}
 
 	@Test
@@ -316,7 +354,7 @@ class CodexExecutorTest {
 
 		ExecutionResult result = executor(commandExecutor, "/workspace/project").execute(context);
 
-		assertEquals("AUTO", result.getMetadata().get("requestedModelId"));
+		assertEquals("gpt-5.6-codex", result.getMetadata().get("requestedModelId"));
 		assertEquals("gpt-5.6-codex", result.getMetadata().get("resolvedModelId"));
 		assertEquals("openai", result.getMetadata().get("modelProvider"));
 	}
@@ -426,7 +464,7 @@ class CodexExecutorTest {
 	void projectAnalysisProducesOnlyValidFinalAnalysisArtifact() {
 		CommandExecutor commandExecutor = mock(CommandExecutor.class);
 		CommandResult commandResult = successfulAgentMessage(
-			"{\"schemaVersion\":\"1.0\",\"summary\":\"valid\",\"findings\":[],\"recommendations\":[]}");
+			"{\"schemaVersion\":\"1.0\",\"summary\":\"valid\",\"findings\":[{\"findingId\":\"f1\",\"title\":\"Finding\",\"summary\":\"Summary\",\"category\":\"QUALITY\",\"severity\":\"LOW\",\"confidence\":1.0,\"scope\":[\"src/A.java\"],\"evidenceRefs\":[{\"type\":\"SOURCE_FILE\",\"ref\":\"src/A.java\",\"label\":null,\"artifactType\":null,\"uri\":null,\"line\":1,\"contentHash\":null}]}],\"recommendations\":[]}");
 		when(commandExecutor.execute(any(CommandOptions.class))).thenReturn(commandResult);
 
 		ExecutionResult result = executor(commandExecutor, "/workspace/project")
@@ -538,6 +576,30 @@ class CodexExecutorTest {
 			@Override
 			protected String environmentValue(String name) {
 				return environment.get(name);
+			}
+			@Override
+			public ExecutionResult execute(ExecutionContext context) {
+				if (context.getModelExecutionContext() == null) {
+					String requested = String.valueOf(context.getParameters()
+						.getOrDefault("requestedModelId", DEFAULT_MODEL.resolvedModelId()));
+					boolean deepseek = requested.startsWith("deepseek");
+					Map<String,Object> snapshot = new HashMap<>();
+					snapshot.put("modelId", requested);
+					snapshot.put("providerId", deepseek ? "deepseek" : "openai");
+					snapshot.put("executorType", "codex");
+					if (deepseek) {
+						snapshot.put("baseUrl", "https://api.deepseek.com");
+						snapshot.put("credentialRef", environment.containsKey("OPENAI_API_KEY")
+							? "OPENAI_API_KEY" : "DEEPSEEK_API_KEY");
+					}
+					snapshot.put("networkProfileId", "direct");
+					snapshot.put("networkProfileVersion", 1);
+					snapshot.put("networkMode", "DIRECT");
+					snapshot.put("noProxy", "localhost,127.0.0.1,::1");
+					context.setRouteSnapshot(snapshot);
+					context.setModelExecutionContext(ModelExecutionContext.fromSnapshot(snapshot));
+				}
+				return super.execute(context);
 			}
 		};
 	}

@@ -3,6 +3,7 @@ import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { modelRegistryApi } from '../api/models'
 import type { ProviderDefinition, ProviderStatus } from '../types/model'
+import type { RouteProbe } from '../types/executionRoute'
 
 const props = defineProps<{
   providers: ProviderDefinition[]
@@ -19,6 +20,8 @@ const dialogVisible = ref(false)
 const editing = ref(false)
 const saving = ref(false)
 const errorMessage = ref('')
+const drawerVisible=ref(false),selectedProvider=ref<ProviderDefinition|null>(null),selectedProbe=ref<RouteProbe|null>(null)
+async function probe(row: ProviderDefinition): Promise<void> { selectedProvider.value=row;selectedProbe.value=null;drawerVisible.value=true;try{selectedProbe.value=await modelRegistryApi.probeProvider(row.providerId)}catch(error){errorMessage.value=error instanceof Error?error.message:'Probe failed'} }
 
 const emptyForm = (): ProviderDefinition => ({
   providerId: '',
@@ -48,6 +51,7 @@ function openEdit(row: ProviderDefinition): void {
   errorMessage.value = ''
   dialogVisible.value = true
 }
+defineExpose({openCreate})
 
 async function save(): Promise<void> {
   if (!form.providerId.trim() || !form.displayName.trim()) {
@@ -73,6 +77,7 @@ async function save(): Promise<void> {
     }
     ElMessage.success(editing.value ? 'Provider 已更新' : 'Provider 已创建')
     dialogVisible.value = false
+    Object.assign(form,emptyForm());editing.value=false;errorMessage.value=''
     emit('reload')
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '保存失败'
@@ -93,9 +98,6 @@ async function toggle(row: ProviderDefinition, enabled: boolean): Promise<void> 
 
 <template>
   <div>
-    <div class="table-toolbar">
-      <el-button type="primary" @click="openCreate">New Provider</el-button>
-    </div>
     <el-table :data="providers" v-loading="loading" stripe empty-text="暂无 Provider 配置">
       <el-table-column label="Provider ID" min-width="140">
         <template #default="{ row }: { row: ProviderDefinition }">
@@ -137,7 +139,7 @@ async function toggle(row: ProviderDefinition, enabled: boolean): Promise<void> 
       </el-table-column>
       <el-table-column label="操作" width="90" fixed="right">
         <template #default="{ row }: { row: ProviderDefinition }">
-          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button link type="primary" @click="openEdit(row)">编辑</el-button><el-button link @click="probe(row)">检测</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -167,6 +169,7 @@ async function toggle(row: ProviderDefinition, enabled: boolean): Promise<void> 
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+    <el-drawer v-model="drawerVisible" :title="`${selectedProvider?.displayName||'Provider'} Probe`" size="min(620px,94vw)"><template v-if="selectedProbe"><el-alert :title="`${selectedProbe.status}: ${selectedProbe.sanitizedMessage}`" :type="selectedProbe.status==='REACHABLE'?'success':selectedProbe.status==='CONFIG_VALID'?'info':'error'" show-icon/><dl class="probe-meta"><dt>status</dt><dd>{{selectedProbe.status}}</dd><dt>checkedAt</dt><dd>{{selectedProbe.checkedAt}}</dd><dt>durationMs</dt><dd>{{selectedProbe.durationMs}}</dd><dt>errorCode</dt><dd>{{selectedProbe.errorCode||'—'}}</dd><dt>stale</dt><dd>{{selectedProbe.stale}}</dd></dl><el-table :data="selectedProbe.layers||[]" size="small"><el-table-column prop="name" label="Layer"/><el-table-column prop="status" label="Status"/><el-table-column prop="message" label="Message"/></el-table></template><el-skeleton v-else :rows="4" animated/></el-drawer>
   </div>
 </template>
 
@@ -195,4 +198,5 @@ async function toggle(row: ProviderDefinition, enabled: boolean): Promise<void> 
 small {
   color: var(--color-text-muted);
 }
+.probe-meta{display:grid;grid-template-columns:120px 1fr;gap:8px}.probe-meta dd{margin:0;word-break:break-word}
 </style>

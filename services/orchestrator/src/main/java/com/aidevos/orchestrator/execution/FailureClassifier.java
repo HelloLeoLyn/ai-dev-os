@@ -61,6 +61,9 @@ public class FailureClassifier {
 	}
 
 	public FailureClass classify(DeterministicTool tool, Throwable failure) {
+		if (isDatabaseFailure(failure)) {
+			return FailureClass.DATABASE_UNAVAILABLE;
+		}
 		String message = failure == null || failure.getMessage() == null
 			? failure == null ? null : failure.getClass().getSimpleName()
 			: failure.getMessage();
@@ -167,6 +170,11 @@ public class FailureClassifier {
 	 */
 	public static FailureClass classifyMessage(String message) {
 		String lower = message == null ? "" : message.toLowerCase();
+		if (containsAny(lower, "postgresql repository", "postgresql outbox repository", "jdbc repository", "sqlstate",
+				"repository_documents", "outbox persistence", "database unavailable",
+				"database connection")) {
+			return FailureClass.DATABASE_UNAVAILABLE;
+		}
 		if (containsAny(lower, "tests run:", "failures:", "test failed", "assertionerror")) {
 			return FailureClass.TEST_FAILED;
 		}
@@ -205,9 +213,6 @@ public class FailureClassifier {
 		if (containsAny(lower, "state corruption", "corrupt state")) {
 			return FailureClass.STATE_CORRUPTION;
 		}
-		if (containsAny(lower, "database unavailable", "database connection")) {
-			return FailureClass.DATABASE_UNAVAILABLE;
-		}
 		if (containsAny(lower, "executor failed")) {
 			return FailureClass.EXECUTOR_FAILED;
 		}
@@ -216,6 +221,19 @@ public class FailureClassifier {
 			return FailureClass.PATCH_APPLY_FAILED;
 		}
 		return FailureClass.UNKNOWN;
+	}
+
+	private static boolean isDatabaseFailure(Throwable failure) {
+		for (Throwable current = failure; current != null; current = current.getCause()) {
+			String type = current.getClass().getName().toLowerCase();
+			String message = current.getMessage() == null ? "" : current.getMessage().toLowerCase();
+			if (current instanceof java.sql.SQLException || type.startsWith("org.postgresql.")
+					|| containsAny(message, "postgresql repository", "postgresql outbox repository", "jdbc repository",
+						"repository_documents", "outbox persistence", "sqlstate")) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static String combined(CommandResult result) {

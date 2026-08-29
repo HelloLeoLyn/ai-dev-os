@@ -177,6 +177,12 @@ public class PostgresOutboxRepository implements OutboxRepository {
 	}
 
 	private IllegalStateException failure(String operation, SQLException cause) {
-		return new IllegalStateException("PostgreSQL outbox repository failed to " + operation, cause);
+		Throwable root = cause;
+		while (root.getCause() != null) root = root.getCause();
+		String detail = root.getMessage() == null ? "" : root.getMessage().replaceAll(
+			"(?i)(password|authorization|proxy-authorization|token|secret)\\s*[:=]\\s*[^\\s,;]+",
+			"$1=[REDACTED]");
+		return new IllegalStateException("PostgreSQL outbox repository failed to " + operation
+			+ "; exceptionType=" + root.getClass().getName() + "; rootCause=" + detail, cause);
 	}
 }

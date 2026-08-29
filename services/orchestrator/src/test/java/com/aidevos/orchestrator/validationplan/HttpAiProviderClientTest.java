@@ -27,6 +27,8 @@ import com.aidevos.orchestrator.network.ProxyHostStrategy;
 import com.aidevos.orchestrator.network.ProxyMode;
 import com.aidevos.orchestrator.network.ProxySettings;
 import com.aidevos.orchestrator.network.WindowsHostResolver;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
+import com.aidevos.orchestrator.modelregistry.ModelExecutionContext;
 import com.aidevos.orchestrator.validation.security.SecurityRedactor;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
@@ -73,9 +75,9 @@ class HttpAiProviderClientTest {
 				"attempt-1");
 
 			ProviderHttpException failure = assertThrows(ProviderHttpException.class,
-				() -> client.chatCompletion(context,
-				"http://127.0.0.1:" + server.getAddress().getPort(), "actual-api-key",
-				"deepseek-v4-flash", "REQUEST_BODY_SECRET", "user secret"));
+				() -> client.chatCompletion(context, directNetwork(),
+				model("http://127.0.0.1:" + server.getAddress().getPort()), "actual-api-key",
+				"REQUEST_BODY_SECRET", "user secret"));
 			assertEquals("Bearer actual-api-key", authorization.get(),
 				"真实 JDK HttpClient 必须向 Provider 发送 Bearer Authorization");
 			assertEquals(401, failure.getStatus());
@@ -181,10 +183,13 @@ class HttpAiProviderClientTest {
 			appender.start();
 			logger.addAppender(appender);
 			try {
+				NetworkExecutionContext network = customNetwork(proxy.port());
 				ProviderHttpException unauthorized = assertThrows(ProviderHttpException.class,
-					() -> client.chatCompletion(baseUrl, "provider-key", "model", "system", "user"));
+					() -> client.chatCompletion(AiProviderClient.RequestContext.empty(), network,
+						model(baseUrl), "provider-key", "system", "user"));
 				ProviderHttpException forbidden = assertThrows(ProviderHttpException.class,
-					() -> client.chatCompletion(baseUrl, "provider-key", "model", "system", "user"));
+					() -> client.chatCompletion(AiProviderClient.RequestContext.empty(), network,
+						model(baseUrl), "provider-key", "system", "user"));
 
 				assertEquals("PROVIDER_AUTHENTICATION_FAILED",
 					unauthorized.getNormalizedErrorCode());
@@ -227,13 +232,29 @@ class HttpAiProviderClientTest {
 			var client = new HttpAiProviderClient(new NetworkAwareHttpClientFactory(environment),
 				new ObjectMapper(), new SecurityRedactor());
 			return assertThrows(ProviderHttpException.class, () -> client.chatCompletion(
-				AiProviderClient.RequestContext.empty(),
-				"http://127.0.0.1:" + server.getAddress().getPort(), "test-key", "model",
+				AiProviderClient.RequestContext.empty(), directNetwork(),
+				model("http://127.0.0.1:" + server.getAddress().getPort()), "test-key",
 				"system", "user"));
 		}
 		finally {
 			server.stop(0);
 		}
+	}
+
+	private static ModelExecutionContext model(String baseUrl) {
+		return new ModelExecutionContext("model", "provider", baseUrl, "TEST_API_KEY",
+			"codex", 0.0, 256, 10, 0);
+	}
+
+	private static NetworkExecutionContext directNetwork() {
+		return new NetworkExecutionContext("direct",1,ProxyMode.DIRECT,"direct","",0,
+			null,null,null,"localhost,127.0.0.1,::1",10,60);
+	}
+
+	private static NetworkExecutionContext customNetwork(int port) {
+		String proxy="http://127.0.0.1:"+port;
+		return new NetworkExecutionContext("custom",1,ProxyMode.CUSTOM,"http","127.0.0.1",
+			port,proxy,null,null,"localhost,127.0.0.1,::1",10,60);
 	}
 
 	private static final class LocalHttpProxy implements AutoCloseable {

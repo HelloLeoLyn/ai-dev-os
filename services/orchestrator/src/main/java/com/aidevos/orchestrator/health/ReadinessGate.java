@@ -52,7 +52,7 @@ public class ReadinessGate {
 			return false;
 		}
 		PostgresDocumentStore store = documentStores.getIfAvailable();
-		return store == null || store.migrationsComplete();
+		return store == null || (store.migrationsComplete() && store.databaseAvailable());
 	}
 
 	public Map<String, Object> details() {
@@ -61,9 +61,11 @@ public class ReadinessGate {
 		Map<String, Object> components = new LinkedHashMap<>();
 		PostgresDocumentStore store = documentStores.getIfAvailable();
 		if (store != null) {
-			details.put("migrations", store.migrationsComplete() ? "complete" : "pending");
-			components.put("database", store.migrationsComplete() ? "up" : "down");
-			components.put("migration", store.migrationsComplete() ? "complete" : "pending");
+			boolean migrationsComplete = store.migrationsComplete();
+			boolean databaseAvailable = store.databaseAvailable();
+			details.put("migrations", migrationsComplete ? "complete" : "pending");
+			components.put("database", databaseAvailable ? "up" : "down");
+			components.put("migration", migrationsComplete ? "complete" : "pending");
 		}
 		else {
 			details.put("migrations", "none");

@@ -1,0 +1,5 @@
+export interface NetworkProfile { profileId:string; displayName:string; mode:'DIRECT'|'SYSTEM'|'CUSTOM'; hostStrategy:'MANUAL'|'AUTO_WINDOWS_HOST'; httpProxy?:string|null; httpsProxy?:string|null; socks5Proxy?:string|null; noProxy?:string|null; connectTimeoutSeconds:number; requestTimeoutSeconds:number; enabled:boolean; version:number }
+export interface ExecutionRoute { routeId:string; displayName:string; agentId:string; modelId:string; networkProfileId:string; capabilities:string[]; outputContract?:string|null; sandbox?:string|null; enabled:boolean; priority:number; version:number; lastProbe?:RouteProbe|null }
+export interface ProbeLayer { name:string; status:string; message:string }
+export interface RouteProbe { status:'CONFIG_VALID'|'REACHABLE'|'DEGRADED'|'UNREACHABLE'|'UNSUPPORTED'; checkedAt:string; durationMs:number; layers:ProbeLayer[]; errorCode?:string|null; sanitizedMessage:string; stale:boolean }
+export interface ExecutionRouteMigrationDiagnostic { agentId:string; status:'ROUTE_CONFIGURATION_REQUIRED'; candidateModelIds:string[]; sanitizedMessage:string }

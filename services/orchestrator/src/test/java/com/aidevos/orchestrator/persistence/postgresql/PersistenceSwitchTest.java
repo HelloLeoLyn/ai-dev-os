@@ -6,6 +6,10 @@ import com.aidevos.orchestrator.change.ChangeRepository;
 import com.aidevos.orchestrator.ci.CiRepository;
 import com.aidevos.orchestrator.commit.CommitRepository;
 import com.aidevos.orchestrator.execution.ExecutionRecordRepository;
+import com.aidevos.orchestrator.execution.ExecutionAttemptRepository;
+import com.aidevos.orchestrator.executionroute.ExecutionRouteMigrationDiagnosticRepository;
+import com.aidevos.orchestrator.executionroute.ExecutionRouteProbeResultRepository;
+import com.aidevos.orchestrator.executionroute.ExecutionRouteRepository;
 import com.aidevos.orchestrator.feedback.FeedbackRepository;
 import com.aidevos.orchestrator.memory.InMemoryMemoryRepository;
 import com.aidevos.orchestrator.memory.MemoryRepository;
@@ -71,7 +75,9 @@ class PersistenceSwitchTest {
 				() -> org.mockito.Mockito.mock(PostgresDocumentStore.class))
 			.withPropertyValues("aidevos.persistence.type=postgresql");
 
-		runner.run(context -> {
+			runner.run(context -> {
+			assertInstanceOf(PostgresExecutionAttemptRepository.class,
+				context.getBean(ExecutionAttemptRepository.class));
 			assertInstanceOf(PostgresProjectRepository.class,
 				context.getBean(ProjectRepository.class));
 			assertInstanceOf(PostgresWorkspaceRepository.class,
@@ -93,6 +99,12 @@ class PersistenceSwitchTest {
 				context.getBean(TraceRepository.class));
 			assertInstanceOf(PostgresUsageRepository.class,
 				context.getBean(UsageRepository.class));
+			assertInstanceOf(PostgresExecutionRouteRepository.class,
+				context.getBean(ExecutionRouteRepository.class));
+			assertInstanceOf(PostgresExecutionRouteProbeResultRepository.class,
+				context.getBean(ExecutionRouteProbeResultRepository.class));
+			assertInstanceOf(PostgresExecutionRouteMigrationDiagnosticRepository.class,
+				context.getBean(ExecutionRouteMigrationDiagnosticRepository.class));
 		});
 	}
 
@@ -112,7 +124,8 @@ class PersistenceSwitchTest {
 	@Configuration
 	@ConditionalOnProperty(prefix = "aidevos.persistence", name = "type",
 		havingValue = "postgresql")
-	@Import(PostgresRepositoryAutoConfiguration.class)
+	@Import({PostgresRepositoryAutoConfiguration.class,
+		PostgresExecutionAttemptRepository.class})
 	static class PostgresRepositories {
 	}
 }

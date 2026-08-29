@@ -4,6 +4,7 @@ import java.util.List;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
 
 public class CommandOptions {
 
@@ -11,7 +12,10 @@ public class CommandOptions {
 	private String workingDirectory;
 	private Duration timeout;
 	private Map<String, String> environment = new LinkedHashMap<>();
-	private boolean runtimeNetworkEnabled = true;
+	private boolean runtimeNetworkEnabled = false;
+	private NetworkExecutionContext networkContext;
+	public NetworkExecutionContext getNetworkContext(){return networkContext;}
+	public void setNetworkContext(NetworkExecutionContext v){networkContext=v;}
 
 	public List<String> getCommand() {
 		return command;

@@ -33,6 +33,7 @@ const PlanRunTimelineView = () => import('../views/PlanRunTimelineView.vue')
 const TimelineConsoleView = () => import('../views/TimelineConsoleView.vue')
 const TestsView = () => import('../views/TestsView.vue')
 const NetworkSettingsView = () => import('../views/NetworkSettingsView.vue')
+const ExecutionRoutesView = () => import('../views/ExecutionRoutesView.vue')
 const BacklogCenterView = () => import('../views/BacklogCenterView.vue')
 
 const routes: RouteRecordRaw[] = [
@@ -107,6 +108,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/mcp/plugins', component: McpPluginsView, meta: { title: 'MCP Plugins' } },
   { path: '/tests', component: TestsView, meta: { title: 'Validation Center' } },
   { path: '/settings/network', component: NetworkSettingsView, meta: { title: 'Network / Proxy' } },
+  { path: '/execution-routes', component: ExecutionRoutesView, meta: { title: 'Execution Routes' } },
 ]
 
 const router = createRouter({

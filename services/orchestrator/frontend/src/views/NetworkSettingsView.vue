@@ -1,52 +1,22 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import AsyncState from '../components/AsyncState.vue'
-import ConsoleCard from '../components/ConsoleCard.vue'
-import SectionHeader from '../components/SectionHeader.vue'
-import StatusBadge from '../components/StatusBadge.vue'
-import { networkApi, type NetworkProbe, type ProxySettings } from '../api/network'
-
-const loading=ref(true), saving=ref(false), probing=ref(false), errorMessage=ref(''), probes=ref<NetworkProbe[]>([])
-const form=reactive<ProxySettings>({mode:'SYSTEM',hostStrategy:'MANUAL',httpProxy:'',httpsProxy:'',socks5Proxy:'',noProxy:''})
-function assign(value:ProxySettings){Object.assign(form,value)}
-async function load(){loading.value=true;errorMessage.value='';try{assign(await networkApi.get())}catch(e){errorMessage.value=e instanceof Error?e.message:String(e)}finally{loading.value=false}}
-async function save(){saving.value=true;errorMessage.value='';try{assign(await networkApi.save({...form}))}catch(e){errorMessage.value=e instanceof Error?e.message:String(e)}finally{saving.value=false}}
-async function runProbe(){probing.value=true;errorMessage.value='';try{probes.value=await networkApi.probe()}catch(e){errorMessage.value=e instanceof Error?e.message:String(e)}finally{probing.value=false}}
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { networkProfilesApi, type NetworkProfile } from '../api/network'
+import type { RouteProbe } from '../types/executionRoute'
+const profiles=ref<NetworkProfile[]>([]),loading=ref(true),saving=ref(false),probing=ref(false),error=ref(''),formError=ref(''),dialogOpen=ref(false),editingId=ref<string|null>(null),drawerOpen=ref(false),selectedProfile=ref<NetworkProfile|null>(null),selectedProbe=ref<RouteProbe|null>(null)
+const blank=():NetworkProfile=>({profileId:'',displayName:'',mode:'DIRECT',hostStrategy:'MANUAL',protocol:'http',host:'',port:null,httpProxy:'',httpsProxy:'',socks5Proxy:'',noProxy:'localhost,127.0.0.1,::1',connectTimeoutSeconds:10,requestTimeoutSeconds:60,enabled:true,version:1})
+const form=reactive<NetworkProfile>(blank())
+async function load(){loading.value=true;error.value='';try{profiles.value=await networkProfilesApi.list()}catch(e){error.value=e instanceof Error?e.message:String(e)}finally{loading.value=false}}
+function resetDraft(){Object.assign(form,blank());editingId.value=null;formError.value=''}
+function openEditor(p?:NetworkProfile){resetDraft();if(p){editingId.value=p.profileId;Object.assign(form,{...p})}dialogOpen.value=true}
+function validateForm(){if(!form.profileId.trim())return 'Profile ID（profileId）为必填项';if(!form.displayName.trim())return 'Name（displayName）为必填项';if(form.mode==='CUSTOM'){if(!form.hostStrategy)return 'Host Strategy（hostStrategy）为必填项';if(!form.protocol?.trim())return 'Protocol（protocol）为必填项';if(!form.host?.trim())return 'Host（host）为必填项';if(!form.port||form.port<1||form.port>65535)return 'Port（port）必须为 1-65535'}return ''}
+async function save(){const validation=validateForm();if(validation){formError.value=validation;return}saving.value=true;formError.value='';try{editingId.value?await networkProfilesApi.update(editingId.value,form):await networkProfilesApi.create(form);dialogOpen.value=false;resetDraft();await load();ElMessage.success('Profile 已保存')}catch(e){formError.value=e instanceof Error?e.message:String(e)}finally{saving.value=false}}
+async function toggle(p:NetworkProfile){try{await networkProfilesApi.enabled(p.profileId,!p.enabled);await load()}catch(e){error.value=e instanceof Error?e.message:String(e)}}
+async function remove(p:NetworkProfile){try{await ElMessageBox.confirm(`确认删除 Profile「${p.displayName}」？`,'删除 Profile',{type:'warning',confirmButtonText:'删除',cancelButtonText:'取消'});await networkProfilesApi.remove(p.profileId);await load();ElMessage.success('Profile 已删除')}catch(e){if(e!=='cancel'&&e!=='close')error.value=e instanceof Error?e.message:String(e)}}
+async function probe(p:NetworkProfile){selectedProfile.value=p;selectedProbe.value=null;drawerOpen.value=true;probing.value=true;try{selectedProbe.value=await networkProfilesApi.probe(p)}catch(e){error.value=e instanceof Error?e.message:String(e)}finally{probing.value=false}}
 onMounted(load)
 </script>
-
-<template>
-  <section class="network-settings">
-    <SectionHeader eyebrow="Runtime Settings" title="Network / Proxy" description="Configure version-aware proxy routing for controlled commands and HTTP clients.">
-      <el-button :loading="probing" @click="runProbe">Run Network Probe</el-button>
-      <el-button type="primary" :loading="saving" @click="save">Save</el-button>
-    </SectionHeader>
-    <AsyncState :loading="loading" :error="errorMessage" :empty="false" @retry="load">
-      <ConsoleCard title="Proxy Configuration">
-        <el-form label-position="top">
-          <el-form-item label="Mode"><el-radio-group v-model="form.mode"><el-radio-button value="DIRECT">DIRECT</el-radio-button><el-radio-button value="SYSTEM">SYSTEM</el-radio-button><el-radio-button value="CUSTOM">CUSTOM</el-radio-button></el-radio-group></el-form-item>
-          <template v-if="form.mode==='CUSTOM'">
-            <el-form-item label="Host Strategy"><el-radio-group v-model="form.hostStrategy"><el-radio value="MANUAL">MANUAL</el-radio><el-radio value="AUTO_WINDOWS_HOST">AUTO_WINDOWS_HOST</el-radio></el-radio-group></el-form-item>
-            <p v-if="form.hostStrategy==='AUTO_WINDOWS_HOST'" class="resolved-host"><span>Resolved Windows Host</span><strong>{{form.resolvedWindowsHost||form.errorCode||'Resolving…'}}</strong></p>
-            <el-form-item label="HTTP Proxy"><el-input v-model="form.httpProxy" type="password" autocomplete="new-password" placeholder="http://user:password@host:port" /></el-form-item>
-            <el-form-item label="HTTPS Proxy"><el-input v-model="form.httpsProxy" type="password" autocomplete="new-password" placeholder="http://user:password@host:port" /></el-form-item>
-            <el-form-item label="SOCKS5 Proxy"><el-input v-model="form.socks5Proxy" type="password" autocomplete="new-password" placeholder="socks5://user:password@host:port" /></el-form-item>
-          </template>
-          <el-form-item label="NO_PROXY"><el-input v-model="form.noProxy" type="textarea" placeholder="internal.example.com,.corp" /><small>localhost, 127.0.0.1 and ::1 are always DIRECT.</small></el-form-item>
-        </el-form>
-      </ConsoleCard>
-      <ConsoleCard title="Network Probe" eyebrow="Effective runtime routing">
-        <el-table :data="probes" empty-text="Run the probe to test current settings">
-          <el-table-column prop="target" label="Target" min-width="170"/><el-table-column prop="url" label="URL" min-width="280"/>
-          <el-table-column label="Route" width="120"><template #default="scope"><StatusBadge :status="scope.row.route" size="small"/></template></el-table-column>
-          <el-table-column prop="durationMs" label="Duration" width="110"><template #default="scope">{{scope.row.durationMs}} ms</template></el-table-column>
-          <el-table-column label="Result" min-width="180"><template #default="scope"><span :class="scope.row.success?'probe-ok':'probe-failed'">{{scope.row.success?'CONNECTED':scope.row.errorCode||'FAILED'}}</span></template></el-table-column>
-        </el-table>
-      </ConsoleCard>
-    </AsyncState>
-  </section>
-</template>
-
-<style scoped>
-.network-settings{display:grid;gap:16px}.resolved-host{display:flex;gap:16px;padding:12px;background:var(--console-surface-muted,#151b26);border-radius:8px}.resolved-host span{color:var(--console-text-muted,#8f9bad)}.probe-ok{color:var(--console-success,#53d69d)}.probe-failed{color:var(--console-danger,#ff6b75)}small{color:var(--console-text-muted,#8f9bad)}
-</style>
+<template><section class="page-stack"><header class="page-header"><div><p class="page-eyebrow">Network Control</p><h1>Network / Proxy</h1><p class="page-description">Profile 集合是执行网络配置的唯一来源；名称不参与运行时判断。</p></div><el-button type="primary" @click="openEditor()">新增 Profile</el-button></header><el-alert v-if="error" :title="error" type="error" show-icon/><el-card shadow="never"><el-table :data="profiles" v-loading="loading" empty-text="暂无 Network Profile"><el-table-column prop="displayName" label="Profile"/><el-table-column prop="mode" label="Mode"/><el-table-column label="Endpoint"><template #default="{row}">{{row.host||'—'}}<span v-if="row.port">:{{row.port}}</span></template></el-table-column><el-table-column prop="version" label="Version" width="90"/><el-table-column label="Enabled" width="110"><template #default="{row}"><el-switch :model-value="row.enabled" @change="toggle(row)"/></template></el-table-column><el-table-column label="操作" width="220"><template #default="{row}"><el-button link @click="openEditor(row)">编辑</el-button><el-button link @click="probe(row)">检测</el-button><el-button link type="danger" @click="remove(row)">删除</el-button></template></el-table-column></el-table></el-card>
+<el-dialog v-model="dialogOpen" :title="editingId?'编辑 Profile':'新增 Profile'" width="min(620px,94vw)" destroy-on-close @closed="formError=''"> <el-form label-position="top"><el-form-item label="Profile ID" required><el-input v-model="form.profileId" :disabled="editingId!==null" placeholder="例如 direct-local"/></el-form-item><el-form-item label="Name" required><el-input v-model="form.displayName"/></el-form-item><el-form-item label="Mode" required><el-radio-group v-model="form.mode"><el-radio-button value="DIRECT">DIRECT</el-radio-button><el-radio-button value="SYSTEM">SYSTEM</el-radio-button><el-radio-button value="CUSTOM">CUSTOM</el-radio-button></el-radio-group></el-form-item><template v-if="form.mode==='CUSTOM'"><el-form-item label="Host Strategy" required><el-select v-model="form.hostStrategy" style="width:100%"><el-option label="Manual" value="MANUAL"/><el-option label="Auto Windows Host" value="AUTO_WINDOWS_HOST"/></el-select></el-form-item><el-form-item label="Protocol" required><el-select v-model="form.protocol"><el-option label="HTTP" value="http"/><el-option label="HTTPS" value="https"/><el-option label="SOCKS5" value="socks5"/></el-select></el-form-item><el-form-item label="Host" required><el-input v-model="form.host"/></el-form-item><el-form-item label="Port" required><el-input-number v-model="form.port" :min="1" :max="65535"/></el-form-item><el-form-item label="HTTP Proxy URI"><el-input v-model="form.httpProxy"/></el-form-item><el-form-item label="HTTPS Proxy URI"><el-input v-model="form.httpsProxy"/></el-form-item><el-form-item label="SOCKS5 Proxy URI"><el-input v-model="form.socks5Proxy"/></el-form-item></template><el-form-item label="NO_PROXY"><el-input v-model="form.noProxy"/></el-form-item><el-form-item label="Connect timeout (s)" required><el-input-number v-model="form.connectTimeoutSeconds" :min="1"/></el-form-item><el-form-item label="Request timeout (s)" required><el-input-number v-model="form.requestTimeoutSeconds" :min="1"/></el-form-item><p v-if="formError" class="form-error">{{formError}}</p></el-form><template #footer><el-button @click="dialogOpen=false">取消</el-button><el-button type="primary" :loading="saving" @click="save">保存</el-button></template></el-dialog>
+<el-drawer v-model="drawerOpen" :title="`${selectedProfile?.displayName||'Profile'} Probe`" size="min(620px,94vw)"><template v-if="selectedProbe"><el-alert :title="`${selectedProbe.status}: ${selectedProbe.sanitizedMessage}`" :type="selectedProbe.status==='REACHABLE'?'success':selectedProbe.status==='CONFIG_VALID'?'info':'error'" show-icon/><dl class="probe-meta"><dt>status</dt><dd>{{selectedProbe.status}}</dd><dt>checkedAt</dt><dd>{{selectedProbe.checkedAt}}</dd><dt>durationMs</dt><dd>{{selectedProbe.durationMs}}</dd><dt>errorCode</dt><dd>{{selectedProbe.errorCode||'—'}}</dd><dt>stale</dt><dd>{{selectedProbe.stale}}</dd></dl><el-table :data="selectedProbe.layers||[]" size="small"><el-table-column prop="name" label="Layer"/><el-table-column prop="status" label="Status"/><el-table-column prop="message" label="Message"/></el-table></template><el-skeleton v-else :rows="4" animated/></el-drawer></section></template>
+<style scoped>.form-error{color:var(--color-danger)}.probe-meta{display:grid;grid-template-columns:120px 1fr;gap:8px}.probe-meta dd{margin:0;word-break:break-word}</style>

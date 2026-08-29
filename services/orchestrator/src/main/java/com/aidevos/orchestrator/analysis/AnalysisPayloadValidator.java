@@ -52,6 +52,10 @@ public class AnalysisPayloadValidator {
 			List<Recommendation> recommendations = mapper.convertValue(recommendationNodes,
 				mapper.getTypeFactory().constructCollectionType(List.class, Recommendation.class));
 			validate(findings, recommendations, null);
+			String lowerSummary = summary.toLowerCase(java.util.Locale.ROOT);
+			if (List.of("无法分析", "没有证据", "缺少源码", "建议重新读取", "unable to analyze",
+					"no evidence", "missing source", "read the source again").stream()
+					.anyMatch(lowerSummary::contains)) fail("analysis final answer is an unsupported no-evidence response");
 			return new ValidatedAnalysis(summary, mapper.writeValueAsString(root));
 		}
 		catch (IllegalArgumentException exception) { throw exception; }
@@ -88,6 +92,12 @@ public class AnalysisPayloadValidator {
 			if (recommendation.suggestedExecutionMode() == ExecutionMode.READ_WRITE
 					&& !recommendation.approvalRequired()) fail("READ_WRITE must require approval");
 		}
+		boolean hasEvidence = java.util.stream.Stream.concat(findings.stream()
+			.flatMap(finding -> finding.evidenceRefs().stream()), recommendations.stream()
+			.flatMap(recommendation -> recommendation.evidenceRefs().stream()))
+			.anyMatch(ref -> ref != null && (ref.type() == AnalysisEnums.EvidenceType.SOURCE_FILE
+				|| ref.type() == AnalysisEnums.EvidenceType.ARTIFACT));
+		if (!hasEvidence) fail("project-analysis requires at least one SOURCE_FILE or ARTIFACT evidenceRef");
 	}
 	private void evidence(List<EvidenceRef> refs, ExecutionRecord source) {
 		for (EvidenceRef ref : refs) {

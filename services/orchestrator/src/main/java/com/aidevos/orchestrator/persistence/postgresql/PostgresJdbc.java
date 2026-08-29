@@ -97,6 +97,15 @@ final class PostgresJdbc {
 	}
 
 	private IllegalStateException failure(SQLException exception) {
-		return new IllegalStateException("PostgreSQL repository failed", exception);
+		Throwable root = exception;
+		while (root.getCause() != null) root = root.getCause();
+		return new IllegalStateException("PostgreSQL repository failed; exceptionType="
+			+ root.getClass().getName() + "; rootCause=" + safe(root.getMessage()), exception);
+	}
+
+	private String safe(String value) {
+		return value == null ? "" : value.replaceAll(
+			"(?i)(password|authorization|proxy-authorization|token|secret)\\s*[:=]\\s*[^\\s,;]+",
+			"$1=[REDACTED]");
 	}
 }

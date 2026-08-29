@@ -28,6 +28,11 @@ export interface ModelDefinition {
   executorType: string
   enabled: boolean
   capabilities: string[]
+  temperature?: number
+  maxTokens?: number
+  requestTimeoutSeconds?: number
+  maxRetries?: number
+  defaultNetworkProfileId?: string | null
 }
 
 export interface ProviderStatus {

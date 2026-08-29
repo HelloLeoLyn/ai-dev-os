@@ -18,6 +18,10 @@ import com.aidevos.orchestrator.validation.ValidationRepository;
 import com.aidevos.orchestrator.validation.security.SecurityReportRepository;
 import com.aidevos.orchestrator.qualitygate.QualityGateRepository;
 import com.aidevos.orchestrator.network.NetworkSettingsRepository;
+import com.aidevos.orchestrator.network.NetworkProfileRepository;
+import com.aidevos.orchestrator.executionroute.ExecutionRouteRepository;
+import com.aidevos.orchestrator.executionroute.ExecutionRouteMigrationDiagnosticRepository;
+import com.aidevos.orchestrator.executionroute.ExecutionRouteProbeResultRepository;
 import com.aidevos.orchestrator.backlog.BacklogRepository;
 import com.aidevos.orchestrator.analysis.AnalysisInsightRepository;
 import com.aidevos.orchestrator.analysis.RecommendationDecisionRepository;
@@ -125,6 +129,22 @@ public class PostgresRepositoryAutoConfiguration {
 
 	@Bean NetworkSettingsRepository networkSettingsRepository(DataSource source,ObjectMapper mapper){
 		return new PostgresNetworkSettingsRepository(source,mapper);
+	}
+
+	@Bean NetworkProfileRepository networkProfileRepository(PostgresDocumentStore store){
+		return new PostgresNetworkProfileRepository(store);
+	}
+
+	@Bean ExecutionRouteRepository executionRouteRepository(PostgresDocumentStore store){
+		return new PostgresExecutionRouteRepository(store);
+	}
+
+	@Bean ExecutionRouteMigrationDiagnosticRepository executionRouteMigrationDiagnosticRepository(PostgresDocumentStore store){
+		return new PostgresExecutionRouteMigrationDiagnosticRepository(store);
+	}
+
+	@Bean ExecutionRouteProbeResultRepository executionRouteProbeResultRepository(PostgresDocumentStore store){
+		return new PostgresExecutionRouteProbeResultRepository(store);
 	}
 
 	@Bean BacklogRepository backlogRepository(DataSource source, ObjectMapper mapper) {

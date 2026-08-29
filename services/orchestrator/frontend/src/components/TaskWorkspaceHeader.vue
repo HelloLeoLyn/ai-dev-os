@@ -52,6 +52,7 @@ const stageLabel = computed(() => {
   return props.workflow.label
 })
 const progressStateLabel = computed(() => props.projection ? props.projection.progressState : null)
+const authoritativeStatus = computed(() => props.projection?.progressState || props.task.status)
 const nextActionLabel = computed(() => {
   const projection = props.projection
   if (projection) {
@@ -67,7 +68,7 @@ const nextActionLabel = computed(() => {
     <RouterLink class="back-link" to="/tasks">← Task Center</RouterLink>
     <div class="workspace-title">
       <div><p class="page-eyebrow">Task Workspace</p><h1>{{ task.name || 'Untitled Task' }}</h1><p>{{ task.description || '暂无描述' }}</p></div>
-      <div class="workspace-tags"><StatusBadge :status="task.status" /><StatusBadge :status="task.executionMode" /><StatusBadge v-if="approval" :status="approval.status" /></div>
+      <div class="workspace-tags"><StatusBadge :status="authoritativeStatus" /><StatusBadge :status="task.executionMode" /><StatusBadge v-if="approval" :status="approval.status" /></div>
     </div>
     <dl class="workspace-context">
       <div><dt>Project</dt><dd>{{ task.projectId }}</dd></div>
@@ -82,7 +83,7 @@ const nextActionLabel = computed(() => {
       <button type="button" @click="advancedVisible = true">Technical Details</button>
     </nav>
     <el-drawer v-model="advancedVisible" title="Technical Details" size="min(520px, 92vw)" append-to-body>
-      <dl class="advanced-list"><div><dt>taskId</dt><dd><code>{{ task.taskId }}</code></dd></div><div><dt>projectId</dt><dd><code>{{ task.projectId }}</code></dd></div><div><dt>workspaceId</dt><dd><code>{{ task.workspaceId || '—' }}</code></dd></div><div><dt>approvalId</dt><dd><code>{{ task.approvalId || '—' }}</code></dd></div><div><dt>planRunId</dt><dd><code>{{ task.planRunId || '—' }}</code></dd></div><div><dt>snapshotHash</dt><dd><code>{{ approval?.planSnapshotHash || '—' }}</code></dd></div></dl>
+      <dl class="advanced-list"><div><dt>taskId</dt><dd><code>{{ task.taskId }}</code></dd></div><div><dt>projectId</dt><dd><code>{{ task.projectId }}</code></dd></div><div><dt>workspaceId</dt><dd><code>{{ task.workspaceId || '—' }}</code></dd></div><div><dt>approvalId</dt><dd><code>{{ task.approvalId || '—' }}</code></dd></div><div><dt>planRunId</dt><dd><code>{{ task.planRunId || '—' }}</code></dd></div><div><dt>snapshotHash</dt><dd><code>{{ approval?.planSnapshotHash || '—' }}</code></dd></div><div v-if="projection?.blocker"><dt>Blocker</dt><dd>{{ projection.blocker.detail || projection.blocker.summary }}</dd></div></dl>
     </el-drawer>
   </header>
 </template>

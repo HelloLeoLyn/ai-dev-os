@@ -33,7 +33,11 @@ class ReadinessGateTest {
 		assertFalse(gate.isReady());
 
 		when(store.migrationsComplete()).thenReturn(true);
+		when(store.databaseAvailable()).thenReturn(true);
 		assertTrue(gate.isReady());
+
+		when(store.databaseAvailable()).thenReturn(false);
+		assertFalse(gate.isReady());
 	}
 
 	@SuppressWarnings("unchecked")

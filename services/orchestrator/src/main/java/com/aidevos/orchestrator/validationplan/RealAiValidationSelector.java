@@ -13,8 +13,12 @@ import com.aidevos.orchestrator.validationplan.ValidationPlanModels.CheckSource;
 import com.aidevos.orchestrator.validationplan.ValidationPlanModels.CheckType;
 import com.aidevos.orchestrator.validationplan.ValidationPlanModels.ConfidenceLevel;
 import com.aidevos.orchestrator.validationplan.ValidationPlanModels.ValidationCheck;
+import com.aidevos.orchestrator.network.NetworkExecutionContext;
+import com.aidevos.orchestrator.network.NetworkProfile;
+import com.aidevos.orchestrator.network.NetworkProfileService;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
@@ -45,14 +49,25 @@ public class RealAiValidationSelector implements AiValidationSelector {
 	private final AiProviderClient providerClient;
 	private final ObjectMapper mapper;
 	private final String modelOverride;
+	private final NetworkProfileService networkProfiles;
+	private final String networkProfileId;
 
+	@Autowired
 	public RealAiValidationSelector(ModelResolver modelResolver, AiProviderClient providerClient,
 			ObjectMapper mapper,
-			@Value("${aidevos.validation.ai-model:}") String modelOverride) {
+			@Value("${aidevos.validation.ai-model:}") String modelOverride,
+			NetworkProfileService networkProfiles,
+			@Value("${aidevos.validation.network-profile-id:}") String networkProfileId) {
 		this.modelResolver = modelResolver;
 		this.providerClient = providerClient;
 		this.mapper = mapper;
 		this.modelOverride = modelOverride;
+		this.networkProfiles = networkProfiles;
+		this.networkProfileId = networkProfileId;
+	}
+	public RealAiValidationSelector(ModelResolver modelResolver, AiProviderClient providerClient,
+			ObjectMapper mapper, String modelOverride) {
+		this(modelResolver, providerClient, mapper, modelOverride, null, null);
 	}
 
 	@Override
@@ -90,7 +105,11 @@ public class RealAiValidationSelector implements AiValidationSelector {
 			+ ALLOWED_TYPES + ". testId must be one of the provided catalog test ids "
 			+ "or empty. Never invent tests, paths, shell commands or Maven arguments.";
 		String userPrompt = buildUserPrompt(input);
-		String content = providerClient.chatCompletion(resolved.baseUrl(),
+		NetworkProfile profile = networkProfileId == null || networkProfileId.isBlank() || networkProfiles == null
+			? null : networkProfiles.get(networkProfileId);
+		if (profile == null || !profile.isEnabled()) throw new IllegalStateException("VALIDATION_NETWORK_PROFILE_REQUIRED_OR_DISABLED");
+		Map<String,Object> snapshot = new java.util.LinkedHashMap<>(); snapshot.put("networkProfileId", profile.getProfileId()); snapshot.put("networkProfileVersion", profile.getVersion()); snapshot.put("networkMode", profile.getMode().name()); snapshot.put("protocol", profile.getProtocol()); snapshot.put("host", profile.getHost()); snapshot.put("port", profile.getPort()); snapshot.put("httpProxy", profile.getHttpProxy()); snapshot.put("httpsProxy", profile.getHttpsProxy()); snapshot.put("socks5Proxy", profile.getSocks5Proxy()); snapshot.put("noProxy", profile.getNoProxy()); snapshot.put("connectTimeout", profile.getConnectTimeoutSeconds()); snapshot.put("requestTimeout", profile.getRequestTimeoutSeconds());
+		String content = providerClient.chatCompletion(AiProviderClient.RequestContext.empty(), NetworkExecutionContext.fromSnapshot(snapshot), resolved.baseUrl(),
 			credentialValue(resolved.credentialRef()), resolved.resolvedModelId(),
 			systemPrompt, userPrompt);
 		return parse(content, input.testCatalog(), input.module());

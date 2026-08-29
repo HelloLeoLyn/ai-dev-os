@@ -2,19 +2,9 @@ import { apiClient } from './client'
 import type {
   DefaultModelResponse,
   ModelDefinition,
-  ModelProvider,
-  ModelRoute,
   ProviderDefinition,
   ProviderStatus,
 } from '../types/model'
-
-export function getModels(): Promise<ModelProvider[]> {
-  return apiClient.get<ModelProvider[]>('/api/models')
-}
-
-export function getModelRoutes(): Promise<ModelRoute[]> {
-  return apiClient.get<ModelRoute[]>('/api/models/routes')
-}
 
 export const modelRegistryApi = {
   listProviders(): Promise<ProviderDefinition[]> {
@@ -58,6 +48,8 @@ export const modelRegistryApi = {
       `/api/model-registry/providers/${encodeURIComponent(id)}/status`,
     )
   },
+  probeProvider(id: string, networkProfileId = 'default'): Promise<import('../types/executionRoute').RouteProbe> { return apiClient.post(`/api/model-registry/providers/${encodeURIComponent(id)}/probe`, { networkProfileId }) },
+  probeModel(id: string, networkProfileId = 'default'): Promise<import('../types/executionRoute').RouteProbe> { return apiClient.post(`/api/model-registry/models/${encodeURIComponent(id)}/probe`, { networkProfileId }) },
 }
 
 export function getDefaultModel(): Promise<DefaultModelResponse> {

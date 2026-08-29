@@ -3,6 +3,7 @@ import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { modelRegistryApi } from '../api/models'
 import type { ModelDefinition, ProviderDefinition } from '../types/model'
+import type { RouteProbe } from '../types/executionRoute'
 
 const props = defineProps<{
   models: ModelDefinition[]
@@ -17,6 +18,8 @@ const dialogVisible = ref(false)
 const editing = ref(false)
 const saving = ref(false)
 const errorMessage = ref('')
+const drawerVisible=ref(false),selectedModel=ref<ModelDefinition|null>(null),selectedProbe=ref<RouteProbe|null>(null)
+async function probe(row: ModelDefinition): Promise<void> { selectedModel.value=row;selectedProbe.value=null;drawerVisible.value=true;try{selectedProbe.value=await modelRegistryApi.probeModel(row.modelId)}catch(error){errorMessage.value=error instanceof Error?error.message:'Probe failed'} }
 
 const providerName = (providerId: string): string =>
   props.providers.find((provider) => provider.providerId === providerId)?.displayName ?? providerId
@@ -47,10 +50,12 @@ function openEdit(row: ModelDefinition): void {
     executorType: row.executorType,
     enabled: row.enabled,
     capabilities: [...row.capabilities],
+    temperature: row.temperature, maxTokens: row.maxTokens, requestTimeoutSeconds: row.requestTimeoutSeconds, maxRetries: row.maxRetries, defaultNetworkProfileId: row.defaultNetworkProfileId,
   })
   errorMessage.value = ''
   dialogVisible.value = true
 }
+defineExpose({openCreate})
 
 const capabilitiesText = computed({
   get: () => form.capabilities.join(', '),
@@ -77,6 +82,7 @@ async function save(): Promise<void> {
       executorType: form.executorType.trim(),
       enabled: form.enabled,
       capabilities: form.capabilities,
+      temperature: form.temperature, maxTokens: form.maxTokens, requestTimeoutSeconds: form.requestTimeoutSeconds, maxRetries: form.maxRetries, defaultNetworkProfileId: form.defaultNetworkProfileId,
     }
     if (editing.value) {
       await modelRegistryApi.updateModel(payload.modelId, payload)
@@ -85,6 +91,7 @@ async function save(): Promise<void> {
     }
     ElMessage.success(editing.value ? 'Model 已更新' : 'Model 已创建')
     dialogVisible.value = false
+    Object.assign(form,emptyForm());editing.value=false;errorMessage.value=''
     emit('reload')
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '保存失败'
@@ -105,9 +112,6 @@ async function toggle(row: ModelDefinition, enabled: boolean): Promise<void> {
 
 <template>
   <div>
-    <div class="table-toolbar">
-      <el-button type="primary" @click="openCreate">New Model</el-button>
-    </div>
     <el-table :data="models" v-loading="loading" stripe empty-text="暂无 Model 配置">
       <el-table-column label="Model ID" min-width="200">
         <template #default="{ row }: { row: ModelDefinition }">
@@ -146,7 +150,7 @@ async function toggle(row: ModelDefinition, enabled: boolean): Promise<void> {
       </el-table-column>
       <el-table-column label="操作" width="90" fixed="right">
         <template #default="{ row }: { row: ModelDefinition }">
-          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button link type="primary" @click="openEdit(row)">编辑</el-button><el-button link @click="probe(row)">检测</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -178,6 +182,10 @@ async function toggle(row: ModelDefinition, enabled: boolean): Promise<void> {
         <el-form-item label="Capabilities">
           <el-input v-model="capabilitiesText" placeholder="逗号分隔，例如 coding, git" />
         </el-form-item>
+        <el-form-item label="Temperature"><el-input-number v-model="form.temperature" :min="0" :max="2" :step="0.1"/></el-form-item>
+        <el-form-item label="Max tokens"><el-input-number v-model="form.maxTokens" :min="1"/></el-form-item>
+        <el-form-item label="Timeout (s)"><el-input-number v-model="form.requestTimeoutSeconds" :min="1"/></el-form-item>
+        <el-form-item label="Max retries"><el-input-number v-model="form.maxRetries" :min="0"/></el-form-item>
         <el-form-item label="Enabled">
           <el-switch v-model="form.enabled" />
         </el-form-item>
@@ -188,6 +196,7 @@ async function toggle(row: ModelDefinition, enabled: boolean): Promise<void> {
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+    <el-drawer v-model="drawerVisible" :title="`${selectedModel?.displayName||'Model'} Probe`" size="min(620px,94vw)"><template v-if="selectedProbe"><el-alert :title="`${selectedProbe.status}: ${selectedProbe.sanitizedMessage}`" :type="selectedProbe.status==='REACHABLE'?'success':selectedProbe.status==='CONFIG_VALID'?'info':'error'" show-icon/><dl class="probe-meta"><dt>status</dt><dd>{{selectedProbe.status}}</dd><dt>checkedAt</dt><dd>{{selectedProbe.checkedAt}}</dd><dt>durationMs</dt><dd>{{selectedProbe.durationMs}}</dd><dt>errorCode</dt><dd>{{selectedProbe.errorCode||'—'}}</dd><dt>stale</dt><dd>{{selectedProbe.stale}}</dd></dl><el-table :data="selectedProbe.layers||[]" size="small"><el-table-column prop="name" label="Layer"/><el-table-column prop="status" label="Status"/><el-table-column prop="message" label="Message"/></el-table></template><el-skeleton v-else :rows="4" animated/></el-drawer>
   </div>
 </template>
 
@@ -217,4 +226,5 @@ async function toggle(row: ModelDefinition, enabled: boolean): Promise<void> {
 .default-badge {
   margin-left: 0.375rem;
 }
+.probe-meta{display:grid;grid-template-columns:120px 1fr;gap:8px}.probe-meta dd{margin:0;word-break:break-word}
 </style>

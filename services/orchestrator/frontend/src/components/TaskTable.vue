@@ -9,6 +9,7 @@ defineProps<{
   loading?: boolean
   selectedTaskId?: string | null
   approvalStatuses?: Record<string, PlanApprovalStatus | null>
+  effectiveStatuses?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
@@ -22,6 +23,10 @@ function formatDate(value: string): string {
 
 function workflow(task: TaskRecord, approvals?: Record<string, PlanApprovalStatus | null>) {
   return projectTaskWorkflow(task, approvals?.[task.taskId])
+}
+
+function status(task: TaskRecord, effective?: Record<string, string>): string {
+  return effective?.[task.taskId] || task.status
 }
 </script>
 
@@ -47,11 +52,11 @@ function workflow(task: TaskRecord, approvals?: Record<string, PlanApprovalStatu
     <el-table-column label="Approval" width="125"><template #default="{ row }: { row: TaskRecord }"><StatusBadge v-if="approvalStatuses?.[row.taskId]" :status="approvalStatuses[row.taskId]!" size="small" /><span v-else>—</span></template></el-table-column>
     <el-table-column label="Status" width="112">
       <template #default="{ row }: { row: TaskRecord }">
-        <StatusBadge :status="row.status" size="small" />
-        <small v-if="['RUNNING', 'CODING', 'TESTING'].includes(row.status)" class="status-copy">执行中...</small>
-        <small v-else-if="row.status === 'FAILED' && row.errorMessage" class="status-copy status-copy--error" :title="row.errorMessage">{{ row.errorMessage }}</small>
-        <RouterLink v-else-if="['SUCCESS', 'COMPLETED'].includes(row.status)" class="result-link" :to="`/tasks/${encodeURIComponent(row.taskId)}/execution`" @click.stop>查看结果 →</RouterLink>
-        <RouterLink v-else-if="row.status === 'FAILED'" class="result-link result-link--error" :to="`/tasks/${encodeURIComponent(row.taskId)}/execution`" @click.stop>查看 Execution →</RouterLink>
+        <StatusBadge :status="status(row, effectiveStatuses)" size="small" />
+        <small v-if="['RUNNING', 'CODING', 'TESTING'].includes(status(row, effectiveStatuses))" class="status-copy">执行中...</small>
+        <small v-else-if="['FAILED', 'FAILED_TERMINAL'].includes(status(row, effectiveStatuses)) && row.errorMessage" class="status-copy status-copy--error" :title="row.errorMessage">{{ row.errorMessage }}</small>
+        <RouterLink v-else-if="['SUCCESS', 'COMPLETED'].includes(status(row, effectiveStatuses))" class="result-link" :to="`/tasks/${encodeURIComponent(row.taskId)}/execution`" @click.stop>查看结果 →</RouterLink>
+        <RouterLink v-else-if="['FAILED', 'FAILED_TERMINAL'].includes(status(row, effectiveStatuses))" class="result-link result-link--error" :to="`/tasks/${encodeURIComponent(row.taskId)}/execution`" @click.stop>查看 Execution →</RouterLink>
       </template>
     </el-table-column>
     <el-table-column prop="projectId" label="Project" min-width="130" show-overflow-tooltip />

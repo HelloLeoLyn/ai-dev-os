@@ -13,6 +13,7 @@ agents:
     permissionLevel: read-only
     version: 1.0.0
     executor: codex
+    requiresExecutionRoute: true
     codex:
       workspace:
       model: deepseek-v4-flash
@@ -35,6 +36,7 @@ agents:
     permissionLevel: standard
     version: 1.0.0
     executor: codex
+    requiresExecutionRoute: true
     codex:
       workspace:
       model: deepseek-v4-flash
@@ -47,6 +49,7 @@ agents:
 
   - name: tester
     executor: openclaw
+    requiresExecutionRoute: true
     version: 1.0.0
     openclaw:
       agentId: main
@@ -59,6 +62,7 @@ agents:
 
   - name: browser-agent
     executor: openclaw
+    requiresExecutionRoute: true
     version: 1.0.0
     openclaw:
       agentId: main

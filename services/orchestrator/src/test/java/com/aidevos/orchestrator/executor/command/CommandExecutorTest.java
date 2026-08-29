@@ -16,6 +16,7 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CommandExecutorTest {
 
@@ -31,6 +32,14 @@ class CommandExecutorTest {
 		assertTrue(result.isSuccess());
 		assertEquals(0, result.getExitCode());
 		assertTrue(result.getOutput().contains("hello"));
+	}
+
+	@Test
+	void explicitRuntimeNetworkRequiresContext() {
+		CommandOptions options = new CommandOptions();
+		options.setCommand(List.of("echo", "blocked"));
+		options.setRuntimeNetworkEnabled(true);
+		assertEquals("NETWORK_EXECUTION_CONTEXT_REQUIRED",assertThrows(IllegalStateException.class,()->commandExecutor.execute(options)).getMessage());
 	}
 
 	@Test

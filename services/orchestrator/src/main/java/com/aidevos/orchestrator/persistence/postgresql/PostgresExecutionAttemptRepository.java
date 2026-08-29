@@ -8,14 +8,17 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import javax.sql.DataSource;
 
 import com.aidevos.orchestrator.execution.ExecutionAttempt;
 import com.aidevos.orchestrator.execution.ExecutionAttemptRepository;
 import com.aidevos.orchestrator.execution.ExecutionAttemptStatus;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.stereotype.Repository;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * PostgreSQL implementation of the execution attempt repository backed by the
@@ -28,23 +31,34 @@ public class PostgresExecutionAttemptRepository implements ExecutionAttemptRepos
 
 	private static final String COLUMNS = "id,job_id,attempt_no,execution_id,status,lease_owner,"
 		+ "lease_token,lease_expires_at,heartbeat_at,failure_code,recovery_count,created_at,"
-		+ "started_at,completed_at";
+		+ "started_at,completed_at,route_snapshot";
 
 	private final DataSource dataSource;
+	private final ObjectMapper mapper;
 
-	public PostgresExecutionAttemptRepository(DataSource dataSource) {
-		this.dataSource = dataSource;
+	PostgresExecutionAttemptRepository(DataSource dataSource) {
+		this(dataSource, new ObjectMapper());
 	}
+
+	@Autowired
+	public PostgresExecutionAttemptRepository(DataSource dataSource, ObjectMapper mapper) { this.dataSource=dataSource; this.mapper=mapper; }
 
 	@Override
 	public void save(ExecutionAttempt attempt) {
-		String sql = "INSERT INTO execution_attempts(" + COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+		String sql = "INSERT INTO execution_attempts(" + COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::jsonb) "
 			+ "ON CONFLICT(id) DO UPDATE SET job_id=EXCLUDED.job_id,attempt_no=EXCLUDED.attempt_no,"
 			+ "execution_id=EXCLUDED.execution_id,status=EXCLUDED.status,"
 			+ "lease_owner=EXCLUDED.lease_owner,lease_token=EXCLUDED.lease_token,"
 			+ "lease_expires_at=EXCLUDED.lease_expires_at,heartbeat_at=EXCLUDED.heartbeat_at,"
 			+ "failure_code=EXCLUDED.failure_code,recovery_count=EXCLUDED.recovery_count,"
-			+ "started_at=EXCLUDED.started_at,completed_at=EXCLUDED.completed_at";
+			+ "started_at=EXCLUDED.started_at,completed_at=EXCLUDED.completed_at,"
+			+ "route_snapshot=CASE WHEN execution_attempts.route_snapshot IS NULL "
+			+ "OR execution_attempts.route_snapshot='{}'::jsonb THEN NULLIF(EXCLUDED.route_snapshot,'{}'::jsonb) "
+			+ "ELSE execution_attempts.route_snapshot END "
+			+ "WHERE execution_attempts.route_snapshot IS NULL "
+			+ "OR execution_attempts.route_snapshot='{}'::jsonb "
+			+ "OR EXCLUDED.route_snapshot IS NULL OR EXCLUDED.route_snapshot='{}'::jsonb "
+			+ "OR execution_attempts.route_snapshot=EXCLUDED.route_snapshot RETURNING id";
 		try (Connection connection = dataSource.getConnection();
 				PreparedStatement statement = connection.prepareStatement(sql)) {
 			statement.setString(1, attempt.getId());
@@ -65,7 +79,15 @@ public class PostgresExecutionAttemptRepository implements ExecutionAttemptRepos
 			statement.setTimestamp(12, Timestamp.from(attempt.getCreatedAt()));
 			setTimestamp(statement, 13, attempt.getStartedAt());
 			setTimestamp(statement, 14, attempt.getCompletedAt());
-			statement.executeUpdate();
+			String snapshot = attempt.getRouteSnapshot().isEmpty()
+				? null : json(attempt.getRouteSnapshot());
+			if (snapshot == null) statement.setNull(15, java.sql.Types.VARCHAR);
+			else statement.setString(15, snapshot);
+			try (ResultSet result = statement.executeQuery()) {
+				if (!result.next()) {
+					throw new IllegalStateException("EXECUTION_ROUTE_SNAPSHOT_CONFLICT");
+				}
+			}
 		}
 		catch (SQLException exception) {
 			throw failure("save attempt", exception);
@@ -129,7 +151,7 @@ public class PostgresExecutionAttemptRepository implements ExecutionAttemptRepos
 	}
 
 	private ExecutionAttempt read(ResultSet result) throws SQLException {
-		return ExecutionAttempt.restore(
+		ExecutionAttempt attempt = ExecutionAttempt.restore(
 			result.getString("id"),
 			result.getString("job_id"),
 			result.getInt("attempt_no"),
@@ -144,6 +166,9 @@ public class PostgresExecutionAttemptRepository implements ExecutionAttemptRepos
 			result.getTimestamp("created_at").toInstant(),
 			instant(result, "started_at"),
 			instant(result, "completed_at"));
+		String snapshot=result.getString("route_snapshot");
+		if(snapshot!=null) try { attempt.restoreRouteSnapshot(mapper.readValue(snapshot, Map.class)); } catch(Exception e){throw failure("deserialize route snapshot",e);}
+		return attempt;
 	}
 
 	private void setTimestamp(PreparedStatement statement, int index, Instant value)
@@ -159,6 +184,7 @@ public class PostgresExecutionAttemptRepository implements ExecutionAttemptRepos
 		Timestamp value = result.getTimestamp(column);
 		return value == null ? null : value.toInstant();
 	}
+	private String json(Object value) { try { return value==null?null:mapper.writeValueAsString(value); } catch(Exception e) { throw failure("serialize route snapshot", e); } }
 
 	private IllegalStateException failure(String operation, Exception cause) {
 		return new IllegalStateException("PostgreSQL attempt repository failed to " + operation, cause);
