@@ -74,7 +74,7 @@ class TaskControllerTest {
 		TaskCenterService service = mock(TaskCenterService.class);
 		TaskRecord task = new TaskRecord("task-1", "Implement login", "Login flow");
 		task.markSuccess();
-		when(service.getTask("task-1")).thenReturn(Optional.of(task));
+		when(service.getTaskReadOnly("task-1")).thenReturn(Optional.of(task));
 		MockMvc mockMvc = standaloneSetup(new TaskController(service, mock(ProjectTaskService.class))).setControllerAdvice(new GlobalExceptionHandler()).build();
 
 		mockMvc.perform(get("/api/tasks/task-1"))
@@ -82,13 +82,13 @@ class TaskControllerTest {
 			.andExpect(jsonPath("$.taskId").value("task-1"))
 			.andExpect(jsonPath("$.status").value("SUCCESS"));
 
-		verify(service).getTask("task-1");
+		verify(service).getTaskReadOnly("task-1");
 	}
 
 	@Test
 	void shouldReturnNotFoundForUnknownTask() throws Exception {
 		TaskCenterService service = mock(TaskCenterService.class);
-		when(service.getTask("missing")).thenReturn(Optional.empty());
+		when(service.getTaskReadOnly("missing")).thenReturn(Optional.empty());
 		MockMvc mockMvc = standaloneSetup(new TaskController(service, mock(ProjectTaskService.class))).setControllerAdvice(new GlobalExceptionHandler()).build();
 
 		mockMvc.perform(get("/api/tasks/missing"))

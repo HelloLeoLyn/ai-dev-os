@@ -185,9 +185,13 @@ public class TaskCenterService {
 
 	public List<TaskRecord> listTasks() {
 		List<TaskRecord> result = new ArrayList<>(repository.list());
-		result.forEach(this::refresh);
 		result.sort(Comparator.comparing(TaskRecord::getCreatedAt).reversed());
 		return result;
+	}
+
+	/** Strictly read-only lookup for GET/projection paths. */
+	public Optional<TaskRecord> getTaskReadOnly(String taskId) {
+		return Optional.ofNullable(repository.get(taskId));
 	}
 
 	public Optional<TaskRecord> getTask(String taskId) {
@@ -200,7 +204,6 @@ public class TaskCenterService {
 
 	public List<TaskRecord> listTasksByProject(String projectId) {
 		List<TaskRecord> result = new ArrayList<>(repository.listByProject(projectId));
-		result.forEach(this::refresh);
 		return result;
 	}
 
@@ -504,6 +507,9 @@ public class TaskCenterService {
 	 * 其他终态语义（SUCCESS/COMPLETED/REJECTED）保持不变；PlanRun 非 SUCCESS 时保持 FAILED。
 	 */
 	private void recoverFailedTaskIfRunSucceeded(TaskRecord task) {
+		TaskStatus beforeStatus = task.getStatus();
+		String beforeRunId = task.getPlanRunId();
+		String beforeError = task.getErrorMessage();
 		String approvalId = task.getApprovalId();
 		if (approvalId == null) {
 			return;
@@ -521,7 +527,9 @@ public class TaskCenterService {
 		// 不得直接 markSuccess——必须等 DeliveryPipeline COMPLETE，否则绕过 Delivery 假 SUCCESS。
 		if (isDeliveryBoundReadWrite(task, run)) {
 			applyDeliveryBoundSuccess(task, run);
-			repository.save(task);
+			if (taskChanged(task, beforeStatus, beforeRunId, beforeError)) {
+				repository.save(task);
+			}
 			// CHANGESET-HANDOFF-FIX-V2：FAILED 恢复的 delivery-bound 分支同样需要
 			// ChangeSet 才能推进 Delivery（与 refresh() 主路径同一根因——handoff 不得
 			// 依赖 Task 状态变化触发）。带重入保护，防 project() → getTask() → refresh()
@@ -530,11 +538,20 @@ public class TaskCenterService {
 			return;
 		}
 		task.markSuccess();
-		repository.save(task);
+		if (taskChanged(task, beforeStatus, beforeRunId, beforeError)) {
+			repository.save(task);
+		}
 		if (analysisProjectionCoordinator != null) {
 			analysisProjectionCoordinator.schedule(task.getTaskId());
 		}
 		triggerCompletionHandoff(task.getTaskId(), runId);
+	}
+
+	private boolean taskChanged(TaskRecord task, TaskStatus beforeStatus,
+			String beforeRunId, String beforeError) {
+		return beforeStatus != task.getStatus()
+			|| !java.util.Objects.equals(beforeRunId, task.getPlanRunId())
+			|| !java.util.Objects.equals(beforeError, task.getErrorMessage());
 	}
 
 	private Map<String, Object> planningMetadata(TaskRecord task, String workspacePath) {

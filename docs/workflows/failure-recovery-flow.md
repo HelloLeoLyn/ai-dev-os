@@ -93,6 +93,11 @@ URI userinfo 与 Provider 原始响应文本；不回写历史数据。
 null。`occurredAt` 只接受真实持久化失败事件时间，诊断生成时间不得替代。`generatedAt`
 仅表示本次投影生成时间。
 
+Task 列表、Task 详情、Timeline 取证和 Recovery Projection 的 GET 链只允许调用
+`TaskCenterService.getTaskReadOnly/listTasks`，禁止借查询触发 Task 状态收敛、handoff 或
+repository save。状态收敛保留在写侧 Authority，且相同 status/error/planRunId 的重复通知
+必须幂等，不更新 `TaskRecord.updatedAt`。
+
 ## 状态
 
 - Recovery 层（Projection/Dispatcher/Coordinator）：VERIFIED_TARGETED

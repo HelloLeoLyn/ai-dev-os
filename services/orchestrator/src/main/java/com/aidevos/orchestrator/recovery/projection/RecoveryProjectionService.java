@@ -174,7 +174,7 @@ public class RecoveryProjectionService {
 		if (taskId == null || taskId.isBlank()) {
 			throw new RecoveryProjectionException("TASK_ID_REQUIRED", "taskId is required");
 		}
-		TaskRecord task = taskCenterService.getTask(taskId).orElse(null);
+		TaskRecord task = taskCenterService.getTaskReadOnly(taskId).orElse(null);
 		if (task == null) {
 			throw new RecoveryProjectionException("TASK_NOT_FOUND",
 				"No task exists for id: " + taskId);

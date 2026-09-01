@@ -46,7 +46,7 @@ class TimelineServiceTest {
 		recordRepository = new InMemoryExecutionRecordRepository();
 		taskManager = new TaskManager();
 		taskCenterService = mock(TaskCenterService.class);
-		when(taskCenterService.getTask(any())).thenReturn(Optional.empty());
+		when(taskCenterService.getTaskReadOnly(any())).thenReturn(Optional.empty());
 		service = new TimelineService(auditRepository, planRunRepository, jobStore,
 			recordRepository, taskManager, taskCenterService);
 	}
@@ -122,7 +122,7 @@ class TimelineServiceTest {
 
 	@Test
 	void shouldResolveTaskCenterTaskScope() {
-		when(taskCenterService.getTask("task-center-1")).thenReturn(Optional.of(
+		when(taskCenterService.getTaskReadOnly("task-center-1")).thenReturn(Optional.of(
 			new TaskRecord("task-center-1", "Login flow", "Implement login flow")));
 		append(new EventRecord("event-1", EventType.AGENT_PLAN_CREATED,
 			Instant.parse("2026-08-01T00:00:00Z"), 0, "agent-plan", "plan-1",
@@ -142,7 +142,7 @@ class TimelineServiceTest {
 	@Test
 	void shouldResolveHistoricalTaskEventsWithoutFormalTaskId() {
 		String taskId = "task-center-legacy";
-		when(taskCenterService.getTask(taskId)).thenReturn(Optional.of(
+		when(taskCenterService.getTaskReadOnly(taskId)).thenReturn(Optional.of(
 			new TaskRecord(taskId, "Legacy task", "Historical audit events")));
 		append(new EventRecord("event-task", EventType.USER_OPERATION,
 			Instant.parse("2026-08-01T00:00:00Z"), 0, "task", taskId,

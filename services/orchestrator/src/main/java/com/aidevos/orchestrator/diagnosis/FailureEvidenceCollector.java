@@ -50,7 +50,7 @@ public class FailureEvidenceCollector {
 	}
 
 	public TaskFailureEvidence collect(String taskId) {
-		TaskRecord task = tasks.getTask(taskId).orElse(null);
+		TaskRecord task = tasks.getTaskReadOnly(taskId).orElse(null);
 		ExecutionRecordDetail failed = latestFailedExecution(taskId);
 		DeliveryPipeline pipeline = taskId == null ? null : delivery.get(taskId);
 		PlanRun planRun = null;

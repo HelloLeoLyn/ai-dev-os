@@ -77,6 +77,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -353,7 +355,27 @@ class RecoveryProjectionServiceTest {
 	}
 
 	private void stubTask(TaskRecord task) {
-		when(taskCenterService.getTask(TASK_ID)).thenReturn(Optional.of(task));
+		when(taskCenterService.getTaskReadOnly(TASK_ID)).thenReturn(Optional.of(task));
+	}
+
+	@Test
+	void repeatedProjectionIsStrictlyReadOnlyForHistoricalFailedTask() {
+		Instant persisted = Instant.parse("2026-09-01T15:45:55Z");
+		TaskRecord task = TaskRecord.restore(TASK_ID, "historical", null, "p-1", "ws-1",
+			ExecutionMode.READ_ONLY, TaskStatus.FAILED,
+			Instant.parse("2026-09-01T15:00:00Z"), persisted, null, null, "terminal failure");
+		stubTask(task);
+		when(deliveryPipelineService.get(TASK_ID)).thenReturn(null);
+		when(diagnosisService.diagnose(TASK_ID)).thenReturn(null);
+		when(executionRecordQueryService.getAll(null, TASK_ID)).thenReturn(List.of());
+		when(changeService.getChangesByTask(TASK_ID)).thenReturn(List.of());
+
+		service.getProjection(TASK_ID);
+		service.getProjection(TASK_ID);
+
+		assertEquals(persisted, task.getUpdatedAt());
+		assertEquals(TaskStatus.FAILED, task.getStatus());
+		verify(taskCenterService, never()).getTask(TASK_ID);
 	}
 
 	// ==================== V1-A 回归 1：RUNNING 不误判 ====================
@@ -494,7 +516,7 @@ class RecoveryProjectionServiceTest {
 
 	@Test
 	void blockerCarriesErrorCodeRecoveryActionAndOccurredAt() {
-		when(taskCenterService.getTask(TASK_ID))
+		when(taskCenterService.getTaskReadOnly(TASK_ID))
 			.thenReturn(Optional.of(failedTask()));
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
 			"EXECUTION", "Code Generation", "step-1", "INVALID_CODE_CHANGE_PROPOSAL", null,
@@ -521,7 +543,7 @@ class RecoveryProjectionServiceTest {
 	/** STRUCTURED-GENERATION-CREDENTIAL-CLOSED-LOOP-V1：认证失败 recoveryAction 指向凭据引用。 */
 	@Test
 	void providerAuthenticationFailureRecoveryActionPointsToCredentialReference() {
-		when(taskCenterService.getTask(TASK_ID))
+		when(taskCenterService.getTaskReadOnly(TASK_ID))
 			.thenReturn(Optional.of(failedTask()));
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
 			"EXECUTION", "Code Generation", "step-1", "STRUCTURED_GENERATION_FAILED", null,
@@ -554,7 +576,7 @@ class RecoveryProjectionServiceTest {
 		stubPreDelivery(planRun(PlanRunStatus.FAILED),
 			executionDetail("FAILED", "INVALID_CODE_CHANGE_PROPOSAL", "proposal is not valid JSON"),
 			workspace(ExecutionWorkspaceStatus.FAILED), null);
-		when(taskCenterService.getTask(TASK_ID))
+		when(taskCenterService.getTaskReadOnly(TASK_ID))
 			.thenReturn(Optional.of(task(TaskStatus.RUNNING)));
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
 			"EXECUTION", "Code Generation", "step-1", "INVALID_CODE_CHANGE_PROPOSAL", null,
@@ -584,7 +606,7 @@ class RecoveryProjectionServiceTest {
 		stubPreDelivery(planRun(PlanRunStatus.FAILED),
 			executionDetail("FAILED", "WORKSPACE_PREPARATION_FAILED", "git worktree add failed"),
 			workspace(ExecutionWorkspaceStatus.FAILED), null);
-		when(taskCenterService.getTask(TASK_ID))
+		when(taskCenterService.getTaskReadOnly(TASK_ID))
 			.thenReturn(Optional.of(task(TaskStatus.RUNNING)));
 		when(diagnosisService.diagnose(TASK_ID)).thenReturn(new FailureDiagnosis(TASK_ID,
 			"EXECUTION", "Workspace Preparation", "step-1", "WORKSPACE_PREPARATION_FAILED",
@@ -707,7 +729,7 @@ class RecoveryProjectionServiceTest {
 
 	@Test
 	void missingTaskFailsClosed() {
-		when(taskCenterService.getTask(TASK_ID)).thenReturn(Optional.empty());
+		when(taskCenterService.getTaskReadOnly(TASK_ID)).thenReturn(Optional.empty());
 
 		RecoveryProjectionException exception = assertThrows(
 			RecoveryProjectionException.class, () -> service.getProjection(TASK_ID));

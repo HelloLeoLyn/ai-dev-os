@@ -51,7 +51,7 @@ public class TaskController {
 
 	@GetMapping("/{id}")
 	public ResponseEntity<TaskRecord> get(@PathVariable String id) {
-		return ResponseEntity.ok(taskCenterService.getTask(id)
+		return ResponseEntity.ok(taskCenterService.getTaskReadOnly(id)
 			.orElseThrow(() -> new ResourceNotFoundException("Task", id)));
 	}
 
@@ -61,7 +61,7 @@ public class TaskController {
 	 */
 	@GetMapping("/{id}/details")
 	public ResponseEntity<TaskDetailResponse> details(@PathVariable String id) {
-		TaskRecord task = taskCenterService.getTask(id)
+		TaskRecord task = taskCenterService.getTaskReadOnly(id)
 			.orElseThrow(() -> new ResourceNotFoundException("Task", id));
 		FailureDiagnosis diagnosis = diagnosisService == null ? null
 			: diagnosisService.diagnose(id);

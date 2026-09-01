@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -262,6 +263,29 @@ class TaskCenterServiceTest {
 	void shouldReturnEmptyForUnknownTask() {
 		assertTrue(service.getTask("missing").isEmpty());
 		assertEquals(0, service.listTasks().size());
+	}
+
+	@Test
+	void repeatedListAndReadOnlyDetailPreservePersistedUpdatedAtWithoutSave() {
+		TaskRepository repository = mock(TaskRepository.class);
+		TaskCenterService readOnlyService = new TaskCenterService(plannerService, approvalService,
+			planRunRepository, AuditService.noop(), repository);
+		Instant persisted = Instant.parse("2026-09-01T15:45:55Z");
+		TaskRecord failed = TaskRecord.restore("task-history", "Historical", null, "p1", "w1",
+			ExecutionMode.READ_ONLY, TaskStatus.FAILED,
+			Instant.parse("2026-09-01T15:00:00Z"), persisted,
+			"approval-1", "run-1", "terminal failure");
+		when(repository.list()).thenReturn(List.of(failed));
+		when(repository.get("task-history")).thenReturn(failed);
+
+		readOnlyService.listTasks();
+		readOnlyService.listTasks();
+		readOnlyService.getTaskReadOnly("task-history");
+		readOnlyService.getTaskReadOnly("task-history");
+
+		assertEquals(persisted, failed.getUpdatedAt());
+		assertEquals(TaskStatus.FAILED, failed.getStatus());
+		verify(repository, never()).save(any());
 	}
 
 	@Test

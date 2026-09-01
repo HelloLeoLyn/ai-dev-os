@@ -63,7 +63,7 @@ public class TimelineService {
 		if (taskManager.getTask(id) != null) {
 			return build("TASK", id, eventsByTask(id));
 		}
-		if (taskCenterService.getTask(id).isPresent()) {
+		if (taskCenterService.getTaskReadOnly(id).isPresent()) {
 			return build("TASK", id, eventsByTask(id));
 		}
 		return new UnifiedTimeline("AUDIT", id, eventsByAggregateOrStep(id));

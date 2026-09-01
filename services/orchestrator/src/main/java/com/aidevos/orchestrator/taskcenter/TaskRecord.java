@@ -124,7 +124,7 @@ public class TaskRecord {
 	}
 
 	public synchronized void markApproved() {
-		if (isTerminal()) {
+		if (isTerminal() || status == TaskStatus.APPROVED) {
 			return;
 		}
 		this.status = TaskStatus.APPROVED;
@@ -132,7 +132,7 @@ public class TaskRecord {
 	}
 
 	public synchronized void markRunning() {
-		if (isTerminal()) {
+		if (isTerminal() || status == TaskStatus.RUNNING) {
 			return;
 		}
 		this.status = TaskStatus.RUNNING;
@@ -140,6 +140,7 @@ public class TaskRecord {
 	}
 
 	public synchronized void markRejected(String reason) {
+		if (status == TaskStatus.REJECTED && java.util.Objects.equals(errorMessage, reason)) return;
 		this.status = TaskStatus.REJECTED;
 		this.errorMessage = reason;
 		this.updatedAt = Instant.now();
@@ -162,16 +163,19 @@ public class TaskRecord {
 	}
 
 	public synchronized void markCompleted() {
+		if (status == TaskStatus.COMPLETED) return;
 		this.status = TaskStatus.COMPLETED;
 		this.updatedAt = Instant.now();
 	}
 
 	public synchronized void markSuccess() {
+		if (status == TaskStatus.SUCCESS) return;
 		this.status = TaskStatus.SUCCESS;
 		this.updatedAt = Instant.now();
 	}
 
 	public synchronized void markFailed(String error) {
+		if (status == TaskStatus.FAILED && java.util.Objects.equals(errorMessage, error)) return;
 		this.status = TaskStatus.FAILED;
 		this.errorMessage = error;
 		this.updatedAt = Instant.now();
@@ -193,6 +197,7 @@ public class TaskRecord {
 	}
 
 	public synchronized void setPlanRunId(String planRunId) {
+		if (java.util.Objects.equals(this.planRunId, planRunId)) return;
 		this.planRunId = planRunId;
 		this.updatedAt = Instant.now();
 	}
