@@ -26,6 +26,8 @@ function projection(overrides: Partial<RecoveryProjection>): RecoveryProjection 
   return {
     taskId: 't-1',
     currentStage: 'CODE_GENERATION',
+    currentStatus: 'RUNNING', blockerCode: null, category: null, sanitizedSummary: null,
+    exceptionType: null, rootCause: null, recoveryMode: 'WAIT',
     progressState: 'RUNNING',
     blocker: null,
     allowedActions: [],
@@ -186,6 +188,7 @@ describe('6. suspected stall has no retry', () => {
         code: 'PUSH_STALLED', category: 'DELIVERY', summary: 'Push stalled',
         detail: '', sourceStage: 'REMOTE_PUSH', failureClass: 'TRANSIENT', retryable: true,
         errorCode: null, recoveryAction: null, occurredAt: null,
+        exceptionType: null, rootCause: '',
       },
     })
     expect(PROGRESS_STATE_META.SUSPECTED_STALL.label).toBe('Possibly stalled')

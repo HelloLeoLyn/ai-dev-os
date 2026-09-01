@@ -11,7 +11,9 @@ function act(action: RecoveryActionType, enabled = true, implemented = true): Al
 
 function projection(overrides: Partial<RecoveryProjection>): RecoveryProjection {
   return {
-    taskId: 't-1', currentStage: 'VALIDATION', progressState: 'FAILED_RECOVERABLE',
+    taskId: 't-1', currentStage: 'VALIDATION', currentStatus: 'FAILED_RECOVERABLE',
+    blockerCode: null, category: null, sanitizedSummary: null, exceptionType: null,
+    rootCause: null, recoveryMode: 'RETRY', progressState: 'FAILED_RECOVERABLE',
     blocker: null, allowedActions: [],
     progressEvidence: { startedAt: null, lastProgressAt: null, lastHeartbeatAt: null,
       expectedTimeout: null, attempt: 0, maxAttempts: 0, externalState: null,

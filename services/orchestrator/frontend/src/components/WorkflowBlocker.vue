@@ -32,10 +32,11 @@ defineProps<{
         <dt>Recovery</dt>
         <dd>{{ blocker.retryable ? 'Recovery available' : 'Manual intervention required' }}</dd>
       </div>
+	  <div v-if="blocker.exceptionType"><dt>Exception</dt><dd>{{ blocker.exceptionType }}</dd></div>
     </dl>
     <details class="blocker-detail">
       <summary>具体原因</summary>
-      <pre>{{ blocker.detail }}</pre>
+      <pre>{{ blocker.rootCause || blocker.detail }}</pre>
     </details>
     <p v-if="blocker.recoveryAction" class="blocker-action"><strong>建议操作：</strong>{{ blocker.recoveryAction }}</p>
   </section>

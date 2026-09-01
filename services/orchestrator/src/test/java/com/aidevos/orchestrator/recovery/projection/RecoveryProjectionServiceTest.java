@@ -513,7 +513,7 @@ class RecoveryProjectionServiceTest {
 		assertNotNull(blocker.recoveryAction(), "blocker 必须携带确定性恢复动作");
 		assertTrue(blocker.recoveryAction().contains("CodeChangeProposal"),
 			"INVALID_CODE_CHANGE_PROPOSAL 应给出 Proposal 修订建议: " + blocker.recoveryAction());
-		assertNotNull(blocker.occurredAt(), "blocker 必须携带失败发生时间");
+		assertNull(blocker.occurredAt(), "诊断查询时间不得伪装为失败发生时间");
 		assertTrue(blocker.detail().contains("Unexpected character ('<'"),
 			"blocker.detail 必须透传真实 rootCause");
 	}
@@ -573,7 +573,7 @@ class RecoveryProjectionServiceTest {
 		assertEquals("INVALID_CODE_CHANGE_PROPOSAL", blocker.errorCode());
 		assertEquals("proposal is not valid JSON: Unexpected character ('<')", blocker.detail());
 		assertNotNull(blocker.recoveryAction());
-		assertNotNull(blocker.occurredAt());
+		assertNull(blocker.occurredAt(), "缺少持久化失败事件时间时必须返回 null");
 		assertFalse("WORKSPACE_FAILED".equals(blocker.code()),
 			"Workspace FAILED 实体状态不得覆盖诊断 blocker");
 	}

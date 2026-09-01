@@ -73,6 +73,26 @@ READ_ONLY `project-analysis` 的 Provider/CLI 即使以 exit code 0 结束，只
 - 薄记录导致 UNKNOWN blocker 误判 FAILED_TERMINAL 是已知问题
   （CLOSED-LOOP-R4，运行时实测）——改善记录完整性为后续任务。
 
+## Current Blocker 权威投影
+
+Tasks 列表、Task 详情与 Execution 页面统一读取
+`GET /api/tasks/{taskId}/recovery-projection`，不得再从 Task、PlanRun、Approval 或
+ExecutionRecord 在前端分别推算。响应直接输出 `currentStage/currentStatus/blockerCode/`
+`category/sanitizedSummary/exceptionType/rootCause/recoveryMode/allowedActions`；动作继续由
+ActionCatalog fail-closed。
+
+`RecoveryMode` 仅为只读能力投影：运行中/外部等待为 WAIT，审批等待为 APPROVAL，当前
+Authority 真正支持的恢复动作存在时为 RETRY，无安全动作时为 MANUAL，终态或数据库/
+基础设施失败为 STOP，成功为 NONE。数据库/基础设施失败禁用所有恢复执行动作，不触发
+AI repair。Blocker 构造边界统一清除 Credential、Authorization、Proxy-Authorization、
+URI userinfo 与 Provider 原始响应文本；不回写历史数据。
+
+终态动作由投影构造边界统一收口：`FAILED_TERMINAL` 只返回 `VIEW_DETAILS` 与
+`REFRESH`；`COMPLETED` 不得包含 enabled 的状态变更动作。`lastProgressAt` 只接受当前
+阶段真实持久化的实体更新时间、Provider poll 时间或 Execution heartbeat；没有证据时为
+null。`occurredAt` 只接受真实持久化失败事件时间，诊断生成时间不得替代。`generatedAt`
+仅表示本次投影生成时间。
+
 ## 状态
 
 - Recovery 层（Projection/Dispatcher/Coordinator）：VERIFIED_TARGETED

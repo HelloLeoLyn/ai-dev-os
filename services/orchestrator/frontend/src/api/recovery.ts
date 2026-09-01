@@ -81,7 +81,11 @@ export interface CurrentBlocker {
   errorCode: string | null
   recoveryAction: string | null
   occurredAt: string | null
+  exceptionType: string | null
+  rootCause: string | null
 }
+
+export type RecoveryMode = 'NONE' | 'WAIT' | 'APPROVAL' | 'RETRY' | 'MANUAL' | 'STOP'
 
 export interface ProgressEvidence {
   startedAt: string | null
@@ -106,6 +110,13 @@ export interface RecoveryPoint {
 export interface RecoveryProjection {
   taskId: string
   currentStage: Stage
+  currentStatus: ProgressState
+  blockerCode: string | null
+  category: string | null
+  sanitizedSummary: string | null
+  exceptionType: string | null
+  rootCause: string | null
+  recoveryMode: RecoveryMode
   progressState: ProgressState
   blocker: CurrentBlocker | null
   allowedActions: AllowedAction[]

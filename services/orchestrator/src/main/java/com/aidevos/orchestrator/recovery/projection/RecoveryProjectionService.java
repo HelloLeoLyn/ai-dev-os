@@ -551,7 +551,8 @@ public class RecoveryProjectionService {
 		return new CurrentBlocker(diagnosis.code(), diagnosis.category(),
 			diagnosis.summary(), diagnosis.rootCause(), stage, failureClass,
 			diagnosis.retryable(), diagnosis.errorCode(),
-			recoveryActionText(diagnosis), diagnosis.diagnosedAt());
+			recoveryActionText(diagnosis), null,
+			diagnosis.exceptionType(), diagnosis.rootCause());
 	}
 
 	/**
@@ -1588,14 +1589,15 @@ public class RecoveryProjectionService {
 					return RecoveryProjection.of(task.getTaskId(), Stage.EXECUTION,
 						ProgressState.SUSPECTED_STALL, blocker, stallActions(),
 						evidence(task, null, DeliveryEntities.empty(), blocker,
-							"EXECUTION_RUNNING", 0, 0, null, ProgressSource.PROCESS),
+							"EXECUTION_RUNNING", 0, 0, null, ProgressSource.PROCESS,
+							heartbeat),
 						new RecoveryPoint(Stage.EXECUTION, Stage.EXECUTION,
 							frontCompletedStages(snap), List.of()));
 				}
 				return RecoveryProjection.of(task.getTaskId(), Stage.EXECUTION,
 					ProgressState.RUNNING, null, passiveActions(true),
 					evidence(task, null, DeliveryEntities.empty(), null, "EXECUTION_RUNNING",
-						0, 0, null, ProgressSource.PROCESS),
+						0, 0, null, ProgressSource.PROCESS, heartbeat),
 					new RecoveryPoint(Stage.EXECUTION, Stage.EXECUTION,
 						frontCompletedStages(snap), List.of()));
 			}
@@ -2173,14 +2175,23 @@ public class RecoveryProjectionService {
 			DeliveryEntities e, CurrentBlocker blocker, String externalState,
 			int attempt, int maxAttempts, String lastErrorOverride) {
 		return evidence(task, pipeline, e, blocker, externalState, attempt, maxAttempts,
-			lastErrorOverride, ProgressSource.NONE);
+			lastErrorOverride, ProgressSource.NONE, null);
 	}
 
 	private ProgressEvidence evidence(TaskRecord task, DeliveryPipeline pipeline,
 			DeliveryEntities e, CurrentBlocker blocker, String externalState,
 			int attempt, int maxAttempts, String lastErrorOverride, ProgressSource source) {
+		return evidence(task, pipeline, e, blocker, externalState, attempt, maxAttempts,
+			lastErrorOverride, source, null);
+	}
+
+	private ProgressEvidence evidence(TaskRecord task, DeliveryPipeline pipeline,
+			DeliveryEntities e, CurrentBlocker blocker, String externalState,
+			int attempt, int maxAttempts, String lastErrorOverride, ProgressSource source,
+			Instant persistedProgressAt) {
 		Instant startedAt = pipeline != null ? pipeline.getCreatedAt() : task.getCreatedAt();
-		Instant lastProgress = pipeline != null ? pipeline.getUpdatedAt() : task.getUpdatedAt();
+		Instant lastProgress = persistedProgressAt != null ? persistedProgressAt
+			: persistedProgressAt(e, source);
 		Duration expectedTimeout = pipeline != null
 			&& e != null && e.push != null
 			&& e.push.getStatus() == RemoteStatus.PUSHING
@@ -2189,8 +2200,16 @@ public class RecoveryProjectionService {
 			: (blocker != null && !isBlank(blocker.detail()) ? blocker.detail()
 				: (pipeline != null && !isBlank(pipeline.getFailureReason())
 					? pipeline.getFailureReason() : task.getErrorMessage()));
-		return new ProgressEvidence(startedAt, lastProgress, null, expectedTimeout,
+		Instant heartbeat = source == ProgressSource.PROCESS ? persistedProgressAt : null;
+		return new ProgressEvidence(startedAt, lastProgress, heartbeat, expectedTimeout,
 			attempt, maxAttempts, externalState, lastError, source);
+	}
+
+	private Instant persistedProgressAt(DeliveryEntities e, ProgressSource source) {
+		if (e == null || source == null || source == ProgressSource.NONE) return null;
+		if (source == ProgressSource.ENTITY_UPDATE && e.push != null) return e.push.getUpdatedAt();
+		if (source == ProgressSource.PROVIDER && e.ciRun != null) return e.ciRun.getLastPolledAt();
+		return null;
 	}
 
 	// ==================== V1-E：stall 判定（“慢” vs “可能卡” vs “明确失败”） ====================
